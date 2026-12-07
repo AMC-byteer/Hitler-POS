@@ -1,0 +1,806 @@
+import {
+  DEFAULT_PRODUCT_IMAGE,
+  type AttendanceSession,
+  type Customer,
+  type Line,
+  type OwnerAccount,
+  type Product,
+  type Sale,
+  type Settings,
+  type StaffMember,
+  type State,
+} from '../data';
+
+export type SupabaseConfig = {
+  url: string;
+  anonKey: string;
+  ownerId: string;
+};
+
+export function getSupabaseConfig(): SupabaseConfig {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  return {
+    url: (env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, ''),
+    anonKey: env.VITE_SUPABASE_ANON_KEY ?? '',
+    ownerId: env.VITE_SUPABASE_OWNER_ID ?? '',
+  };
+}
+
+export function isSupabaseConfigured(): boolean {
+  const cfg = getSupabaseConfig();
+  return Boolean(cfg.url && cfg.anonKey);
+}
+
+/**
+ * Lightweight Supabase REST / RPC helper (works without extra SDK packages,
+ * or swap in `@supabase/supabase-js` createClient once installed).
+ */
+export async function supabaseRequest<T>(
+  path: string,
+  options: RequestInit & { accessToken?: string } = {},
+): Promise<T> {
+  const { url, anonKey } = getSupabaseConfig();
+  if (!url || !anonKey) {
+    throw new Error(
+      'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local.',
+    );
+  }
+  const { accessToken, headers, ...rest } = options;
+  const res = await fetch(`${url}${path}`, {
+    ...rest,
+    headers: {
+      apikey: anonKey,
+      Authorization: `Bearer ${accessToken || anonKey}`,
+      'Content-Type': 'application/json',
+      ...headers,
+    },
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Supabase error (${res.status}): ${body || res.statusText}`);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const supabaseMappers = {
+  productFromRow: (row: Record<string, any>): Product => ({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    category: String(row.category ?? 'General'),
+    brand: String(row.brand ?? ''),
+    size: String(row.size ?? ''),
+    color: String(row.color ?? ''),
+    mrp: Number(row.mrp ?? row.price ?? 0),
+    price: Number(row.mrp ?? row.price ?? 0),
+    cost: Number(row.cost ?? 0),
+    maxDiscount:
+      row.max_discount === null || row.max_discount === undefined
+        ? undefined
+        : Number(row.max_discount),
+    gst: Number(row.gst ?? 5),
+    stock: Number(row.stock ?? 0),
+    min: Number(row.min ?? 5),
+    sku: String(row.sku ?? ''),
+    image: String(row.image || DEFAULT_PRODUCT_IMAGE),
+    supplier: String(row.supplier ?? ''),
+    hsn: String(row.hsn ?? ''),
+  }),
+
+  productToRow: (p: Product, ownerId: string) => ({
+    id: p.id,
+    owner_id: ownerId,
+    name: p.name,
+    category: p.category,
+    brand: p.brand,
+    size: p.size,
+    color: p.color,
+    mrp: p.mrp,
+    price: p.mrp,
+    cost: p.cost,
+    max_discount: p.maxDiscount ?? null,
+    gst: p.gst,
+    stock: p.stock,
+    min: p.min,
+    sku: p.sku,
+    image: p.image,
+    supplier: p.supplier,
+    hsn: p.hsn,
+  }),
+
+  staffFromRow: (row: Record<string, any>): StaffMember => ({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    code: String(row.code ?? ''),
+    phone: String(row.phone ?? ''),
+    active: Boolean(row.active ?? true),
+    faceEnrolled: Boolean(row.face_enrolled ?? false),
+    credentialId: row.credential_id ?? undefined,
+    enrolledMode: row.enrolled_mode ?? undefined,
+  }),
+
+  attendanceFromRow: (row: Record<string, any>): AttendanceSession => ({
+    id: String(row.id),
+    staffId: String(row.staff_id),
+    staffName: String(row.staff_name ?? ''),
+    checkIn: String(row.check_in),
+    checkOut: row.check_out ? String(row.check_out) : null,
+    expiresAt: String(row.expires_at),
+    source: row.source ?? 'face-id',
+  }),
+
+  customerFromRow: (row: Record<string, any>): Customer => ({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    phone: String(row.phone ?? ''),
+    email: String(row.email ?? ''),
+    address: String(row.address ?? ''),
+  }),
+
+  ownerFromRow: (row: Record<string, any>): OwnerAccount => ({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    storeName: String(row.store_name ?? ''),
+    email: String(row.email ?? ''),
+    phone: String(row.phone ?? ''),
+    password: '',
+  }),
+
+  settingsFromRow: (row: Record<string, any>): Settings => ({
+    name: String(row.name ?? 'Kyntrix POS'),
+    address: String(row.address ?? ''),
+    phone: String(row.phone ?? ''),
+    gstin: String(row.gstin ?? ''),
+    prefix: String(row.prefix ?? 'INV'),
+    gst: Number(row.gst ?? 5),
+    inclusive: Boolean(row.inclusive ?? false),
+    upi: String(row.upi ?? ''),
+    accent: String(row.accent ?? '#059669'),
+    theme: String(row.theme ?? 'light'),
+    policy: String(row.policy ?? ''),
+    logo: String(row.logo ?? ''),
+    printer: String(row.printer ?? '80mm'),
+    currency: String(row.currency ?? 'INR'),
+  }),
+
+  saleToRow: (s: Sale, ownerId: string) => ({
+    id: s.id,
+    owner_id: ownerId,
+    customer: s.customer,
+    date: s.date,
+    mrp_total: s.mrpTotal ?? s.subtotal,
+    subtotal: s.subtotal,
+    discount: s.discount,
+    after_discount: s.afterDiscount ?? Math.max(0, s.subtotal - s.discount),
+    tax: s.tax,
+    total: s.total,
+    payment: s.payment,
+    cashier: s.cashier,
+    staff_id: s.staffId ?? null,
+    returned: s.returned ?? {},
+  }),
+};
+
+export async function signInOwnerWithSupabase(
+  email: string,
+  password: string,
+): Promise<{ owner: OwnerAccount; accessToken: string }> {
+  const authRes = await supabaseRequest<{
+    access_token: string;
+    user: { id: string; email?: string; user_metadata?: Record<string, any> };
+  }>('/auth/v1/token?grant_type=password', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+
+  const rows = await supabaseRequest<Record<string, any>[]>(
+    `/rest/v1/owners?auth_user_id=eq.${encodeURIComponent(authRes.user.id)}&limit=1`,
+    { accessToken: authRes.access_token },
+  );
+
+  let row = rows?.[0];
+  if (!row) {
+    const meta = authRes.user.user_metadata ?? {};
+    const ownerId = authRes.user.id;
+    const created = await supabaseRequest<Record<string, any>[]>(
+      '/rest/v1/owners?on_conflict=auth_user_id',
+      {
+        method: 'POST',
+        accessToken: authRes.access_token,
+        headers: {
+          Prefer: 'resolution=merge-duplicates,return=representation',
+        },
+        body: JSON.stringify({
+          id: ownerId,
+          auth_user_id: authRes.user.id,
+          name: meta.name || email.split('@')[0] || 'Store Owner',
+          store_name: meta.store_name || 'Kyntrix POS',
+          email: authRes.user.email || email,
+          phone: meta.phone || '',
+        }),
+      },
+    );
+    row = created?.[0];
+    await supabaseRequest('/rest/v1/store_settings?on_conflict=owner_id', {
+      method: 'POST',
+      accessToken: authRes.access_token,
+      headers: { Prefer: 'resolution=ignore-duplicates' },
+      body: JSON.stringify({
+        id: `settings-${ownerId}`,
+        owner_id: ownerId,
+        name: meta.store_name || 'Kyntrix POS',
+        phone: meta.phone || '',
+        next_sequence: 1001,
+      }),
+    }).catch(() => {});
+  }
+
+  return {
+    accessToken: authRes.access_token,
+    owner: row
+      ? supabaseMappers.ownerFromRow(row)
+      : {
+          id: authRes.user.id,
+          name: authRes.user.user_metadata?.name || 'Store Owner',
+          storeName: authRes.user.user_metadata?.store_name || 'Kyntrix POS',
+          email: authRes.user.email || email,
+          phone: authRes.user.user_metadata?.phone || '',
+          password: '',
+        },
+  };
+}
+
+export async function signUpOwnerWithSupabase(payload: {
+  name: string;
+  storeName: string;
+  email: string;
+  phone: string;
+  password: string;
+}): Promise<{
+  owner: OwnerAccount;
+  accessToken?: string;
+  confirmationPending?: boolean;
+}> {
+  let res: {
+    access_token?: string;
+    session?: { access_token?: string } | null;
+    user?: { id: string; email?: string } | null;
+    id?: string;
+    email?: string;
+  };
+  try {
+    res = await supabaseRequest('/auth/v1/signup', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: payload.email,
+        password: payload.password,
+        data: {
+          name: payload.name,
+          store_name: payload.storeName,
+          phone: payload.phone,
+        },
+      }),
+    });
+  } catch (signupErr: any) {
+    const msg = String(signupErr?.message || '');
+    if (/already registered|already exists/i.test(msg)) {
+      try {
+        const signedIn = await signInOwnerWithSupabase(
+          payload.email,
+          payload.password,
+        );
+        // Ensure owner profile & store_settings reflect submitted signup details
+        await supabaseRequest('/rest/v1/owners?on_conflict=auth_user_id', {
+          method: 'POST',
+          accessToken: signedIn.accessToken,
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify({
+            id: signedIn.owner.id,
+            auth_user_id: signedIn.owner.id,
+            name: payload.name,
+            store_name: payload.storeName,
+            email: payload.email,
+            phone: payload.phone,
+          }),
+        }).catch(() => {});
+        await supabaseRequest('/rest/v1/store_settings?on_conflict=owner_id', {
+          method: 'POST',
+          accessToken: signedIn.accessToken,
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify({
+            id: `settings-${signedIn.owner.id}`,
+            owner_id: signedIn.owner.id,
+            name: payload.storeName,
+            phone: payload.phone,
+            next_sequence: 1001,
+          }),
+        }).catch(() => {});
+        return {
+          owner: {
+            ...signedIn.owner,
+            name: payload.name,
+            storeName: payload.storeName,
+            phone: payload.phone,
+          },
+          accessToken: signedIn.accessToken,
+          confirmationPending: false,
+        };
+      } catch {
+        throw new Error(
+          'This email is already registered in Supabase Auth. Use Sign In (or verify the password).',
+        );
+      }
+    }
+    throw signupErr;
+  }
+
+  const userId = res.user?.id || res.id || '';
+  const token = res.access_token || res.session?.access_token;
+  if (!token) {
+    try {
+      const signedIn = await signInOwnerWithSupabase(
+        payload.email,
+        payload.password,
+      );
+      return {
+        owner: signedIn.owner,
+        accessToken: signedIn.accessToken,
+        confirmationPending: false,
+      };
+    } catch (ex: any) {
+      const msg = String(ex?.message || '');
+      if (/email not confirmed/i.test(msg)) {
+        throw new Error(
+          "In Supabase Dashboard, turn OFF 'Confirm email' (Authentication -> Providers -> Email) so owners sign up without email verification.",
+        );
+      }
+      throw ex;
+    }
+  }
+
+  const rows = await supabaseRequest<Record<string, any>[]>(
+    '/rest/v1/owners?on_conflict=auth_user_id',
+    {
+      method: 'POST',
+      accessToken: token,
+      headers: {
+        Prefer: 'resolution=merge-duplicates,return=representation',
+      },
+      body: JSON.stringify({
+        id: userId,
+        auth_user_id: userId,
+        name: payload.name,
+        store_name: payload.storeName,
+        email: payload.email,
+        phone: payload.phone,
+      }),
+    },
+  );
+  await supabaseRequest('/rest/v1/store_settings?on_conflict=owner_id', {
+    method: 'POST',
+    accessToken: token,
+    headers: { Prefer: 'resolution=merge-duplicates' },
+    body: JSON.stringify({
+      id: `settings-${userId}`,
+      owner_id: userId,
+      name: payload.storeName,
+      phone: payload.phone,
+      next_sequence: 1001,
+    }),
+  }).catch(() => {});
+
+  return {
+    accessToken: token,
+    confirmationPending: false,
+    owner: rows?.[0]
+      ? supabaseMappers.ownerFromRow(rows[0])
+      : {
+          id: userId,
+          name: payload.name,
+          storeName: payload.storeName,
+          email: payload.email,
+          phone: payload.phone,
+          password: payload.password,
+        },
+  };
+}
+
+export async function saveStoreSettingsToSupabase(
+  ownerId: string,
+  settings: Settings,
+  sequence: number,
+  accessToken: string,
+): Promise<void> {
+  await supabaseRequest('/rest/v1/store_settings?on_conflict=owner_id', {
+    method: 'POST',
+    accessToken,
+    headers: { Prefer: 'resolution=merge-duplicates' },
+    body: JSON.stringify({
+      id: `settings-${ownerId}`,
+      owner_id: ownerId,
+      name: settings.name,
+      address: settings.address,
+      phone: settings.phone,
+      gstin: settings.gstin,
+      prefix: settings.prefix,
+      gst: settings.gst,
+      inclusive: settings.inclusive,
+      upi: settings.upi,
+      accent: settings.accent,
+      theme: settings.theme,
+      policy: settings.policy,
+      logo: settings.logo,
+      printer: settings.printer,
+      currency: settings.currency,
+      next_sequence: sequence,
+    }),
+  });
+}
+
+export async function syncSnapshotToSupabase(
+  ownerId: string,
+  state: {
+    products: Product[];
+    staff: StaffMember[];
+    attendance: AttendanceSession[];
+    customers: Customer[];
+    suppliers: any[];
+    sales: Sale[];
+    expenses: any[];
+    returns: any[];
+    purchases: any[];
+    movements: any[];
+    held: any[];
+    settings: Settings;
+    sequence: number;
+  },
+  accessToken: string,
+): Promise<void> {
+  await saveStoreSettingsToSupabase(
+    ownerId,
+    state.settings,
+    state.sequence,
+    accessToken,
+  );
+
+  const upsert = (table: string, rows: any[], conflict = 'id') =>
+    rows.length
+      ? supabaseRequest(`/rest/v1/${table}?on_conflict=${conflict}`, {
+          method: 'POST',
+          accessToken,
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify(rows),
+        })
+      : Promise.resolve();
+
+  await Promise.all([
+    upsert(
+      'products',
+      state.products.map((p) => supabaseMappers.productToRow(p, ownerId)),
+    ),
+    upsert(
+      'staff_members',
+      state.staff.map((st) => ({
+        id: st.id,
+        owner_id: ownerId,
+        name: st.name,
+        code: st.code,
+        phone: st.phone,
+        active: st.active,
+        face_enrolled: st.faceEnrolled,
+        credential_id: st.credentialId ?? null,
+        enrolled_mode: st.enrolledMode ?? null,
+      })),
+    ),
+    upsert(
+      'attendance_sessions',
+      state.attendance.map((a) => ({
+        id: a.id,
+        owner_id: ownerId,
+        staff_id: a.staffId,
+        staff_name: a.staffName,
+        check_in: a.checkIn,
+        check_out: a.checkOut,
+        expires_at: a.expiresAt,
+        source: a.source,
+      })),
+    ),
+    upsert(
+      'customers',
+      state.customers.map((c) => ({
+        id: c.id,
+        owner_id: ownerId,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        address: c.address,
+      })),
+    ),
+    upsert(
+      'suppliers',
+      state.suppliers.map((s) => ({
+        id: s.id,
+        owner_id: ownerId,
+        name: s.name,
+        phone: s.phone ?? '',
+        company: s.company ?? '',
+        address: s.address ?? '',
+        gstin: s.gstin ?? '',
+      })),
+    ),
+    upsert(
+      'sales',
+      state.sales.map((s) => supabaseMappers.saleToRow(s, ownerId)),
+    ),
+    upsert(
+      'sale_items',
+      state.sales.flatMap((s) =>
+        s.items.map((l, idx) => ({
+          sale_id: s.id,
+          product_id: l.product.id || null,
+          product_name: l.product.name,
+          sku: l.product.sku,
+          size: l.product.size,
+          color: l.product.color,
+          qty: l.qty,
+          unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
+          unit_price: l.product.price,
+          unit_cost: l.product.cost ?? 0,
+          discount: l.discount,
+          gst: l.product.gst,
+          line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
+          id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`.replace(
+            /^00000000/,
+            Array.from(s.id)
+              .map((ch) => ch.charCodeAt(0).toString(16).padStart(2, '0'))
+              .join('')
+              .slice(-8)
+              .padStart(8, '0'),
+          ),
+        })),
+      ),
+    ),
+    upsert(
+      'expenses',
+      state.expenses.map((e) => ({
+        id: e.id,
+        owner_id: ownerId,
+        name: e.name,
+        category: e.category,
+        amount: e.amount,
+        date: e.date,
+      })),
+    ),
+    upsert(
+      'returns',
+      state.returns.map((r) => ({
+        id: r.id,
+        owner_id: ownerId,
+        invoice: r.invoice,
+        date: r.date,
+        product_id: r.productId ?? null,
+        product: r.product,
+        sku: r.sku ?? '',
+        qty: r.qty,
+        reason: r.reason ?? '',
+        refund: r.refund ?? 0,
+        mrp: r.mrp ?? 0,
+        discount: r.discount ?? 0,
+        sale_price: r.salePrice ?? 0,
+        sellable: r.sellable !== false,
+        method: r.method ?? 'Cash',
+      })),
+    ),
+    upsert(
+      'purchases',
+      state.purchases.map((p) => ({
+        id: p.id,
+        owner_id: ownerId,
+        product_id: p.productId ?? null,
+        product: p.product ?? '',
+        supplier: p.supplier ?? '',
+        quantity: p.quantity,
+        price: p.price ?? 0,
+        tax: p.tax ?? 0,
+        amount: p.amount ?? 0,
+        unpaid: Boolean(p.unpaid),
+        date: p.date,
+      })),
+    ),
+    upsert(
+      'stock_movements',
+      state.movements.map((m) => ({
+        id: m.id,
+        owner_id: ownerId,
+        product_id: m.productId ?? null,
+        product: m.product,
+        quantity: m.quantity,
+        reason: m.reason ?? '',
+        date: m.date,
+      })),
+    ),
+    upsert(
+      'held_bills',
+      state.held.map((h) => ({
+        id: h.id,
+        owner_id: ownerId,
+        customer: h.customer,
+        items: h.items,
+      })),
+    ),
+  ]);
+}
+
+export async function loadStoreFromSupabase(
+  ownerId: string,
+  accessToken: string,
+): Promise<Partial<State>> {
+  const q = `owner_id=eq.${encodeURIComponent(ownerId)}`;
+  const [
+    settingsRows,
+    staffRows,
+    attendanceRows,
+    supplierRows,
+    productRows,
+    customerRows,
+    saleRows,
+    returnRows,
+    expenseRows,
+    purchaseRows,
+    movementRows,
+    heldRows,
+  ] = await Promise.all([
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/store_settings?${q}&limit=1`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/staff_members?${q}&order=created_at.asc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/attendance_sessions?${q}&order=check_in.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/suppliers?${q}&order=created_at.asc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/products?${q}&order=created_at.asc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/customers?${q}&order=created_at.asc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/sales?${q}&select=*,sale_items(*)&order=date.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/returns?${q}&order=date.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/expenses?${q}&order=date.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/purchases?${q}&order=date.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/stock_movements?${q}&order=date.desc`, { accessToken }),
+    supabaseRequest<Record<string, any>[]>(`/rest/v1/held_bills?${q}&order=created_at.desc`, { accessToken }),
+  ]);
+
+  const products = (productRows ?? []).map(supabaseMappers.productFromRow);
+  const byId = new Map(products.map((p) => [p.id, p]));
+
+  const sales: Sale[] = (saleRows ?? []).map((row) => ({
+    id: String(row.id),
+    date: String(row.date),
+    customer: String(row.customer ?? 'Walk-in customer'),
+    mrpTotal: Number(row.mrp_total ?? row.subtotal ?? 0),
+    subtotal: Number(row.subtotal ?? 0),
+    discount: Number(row.discount ?? 0),
+    afterDiscount: Number(row.after_discount ?? 0),
+    tax: Number(row.tax ?? 0),
+    total: Number(row.total ?? 0),
+    payment: String(row.payment ?? 'UPI'),
+    cashier: String(row.cashier ?? ''),
+    staffId: row.staff_id ?? undefined,
+    returned: (row.returned as Record<string, number>) ?? {},
+    items: (Array.isArray(row.sale_items) ? row.sale_items : []).map(
+      (it: Record<string, any>): Line => {
+        const matched = it.product_id ? byId.get(String(it.product_id)) : undefined;
+        const unitPrice = Number(it.unit_price ?? it.unit_mrp ?? 0);
+        const unitMrp = Number(it.unit_mrp ?? unitPrice);
+        return {
+          qty: Number(it.qty ?? 1),
+          discount: Number(it.discount ?? 0),
+          product: matched ?? {
+            id: String(it.product_id ?? it.sku ?? it.id),
+            name: String(it.product_name ?? 'Item'),
+            category: 'General',
+            brand: '',
+            size: String(it.size ?? ''),
+            color: String(it.color ?? ''),
+            price: unitPrice,
+            mrp: unitMrp,
+            cost: Number(it.unit_cost ?? 0),
+            gst: Number(it.gst ?? 5),
+            stock: 0,
+            min: 0,
+            sku: String(it.sku ?? ''),
+            image: DEFAULT_PRODUCT_IMAGE,
+            supplier: '',
+            hsn: '',
+          },
+        };
+      },
+    ),
+  }));
+
+  const sRow = settingsRows?.[0];
+  return {
+    products,
+    staff: (staffRows ?? []).map(supabaseMappers.staffFromRow),
+    attendance: (attendanceRows ?? []).map(supabaseMappers.attendanceFromRow),
+    suppliers: (supplierRows ?? []).map((s) => ({
+      id: String(s.id),
+      name: String(s.name ?? ''),
+      phone: String(s.phone ?? ''),
+      company: String(s.company ?? ''),
+      address: String(s.address ?? ''),
+      gstin: String(s.gstin ?? ''),
+    })),
+    customers: (customerRows ?? []).map(supabaseMappers.customerFromRow),
+    sales,
+    returns: (returnRows ?? []).map((r) => ({
+      id: String(r.id),
+      invoice: String(r.invoice ?? ''),
+      date: String(r.date ?? ''),
+      productId: r.product_id ?? undefined,
+      product: String(r.product ?? ''),
+      sku: String(r.sku ?? ''),
+      qty: Number(r.qty ?? 1),
+      reason: String(r.reason ?? ''),
+      refund: Number(r.refund ?? 0),
+      mrp: Number(r.mrp ?? 0),
+      discount: Number(r.discount ?? 0),
+      salePrice: Number(r.sale_price ?? 0),
+      sellable: Boolean(r.sellable ?? true),
+      method: String(r.method ?? 'Cash'),
+    })),
+    expenses: (expenseRows ?? []).map((e) => ({
+      id: String(e.id),
+      name: String(e.name ?? ''),
+      category: String(e.category ?? 'Other expenses'),
+      amount: Number(e.amount ?? 0),
+      date: String(e.date ?? ''),
+    })),
+    purchases: (purchaseRows ?? []).map((p) => ({
+      id: String(p.id),
+      productId: p.product_id ?? undefined,
+      product: String(p.product ?? ''),
+      supplier: String(p.supplier ?? ''),
+      quantity: Number(p.quantity ?? 1),
+      price: Number(p.price ?? 0),
+      tax: Number(p.tax ?? 0),
+      amount: Number(p.amount ?? 0),
+      unpaid: Boolean(p.unpaid),
+      date: String(p.date ?? ''),
+    })),
+    movements: (movementRows ?? []).map((m) => ({
+      id: String(m.id),
+      productId: m.product_id ?? undefined,
+      product: String(m.product ?? ''),
+      quantity: Number(m.quantity ?? 0),
+      reason: String(m.reason ?? ''),
+      date: String(m.date ?? ''),
+    })),
+    held: (heldRows ?? []).map((h) => ({
+      id: String(h.id),
+      customer: String(h.customer ?? 'Walk-in customer'),
+      items: Array.isArray(h.items) ? h.items : [],
+    })),
+    ...(sRow
+      ? {
+          settings: supabaseMappers.settingsFromRow(sRow),
+          sequence: Number(sRow.next_sequence ?? 1001),
+        }
+      : {}),
+  };
+}
+
+export async function testSupabaseConnection(): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  if (!isSupabaseConfigured()) {
+    return {
+      ok: false,
+      message: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY.',
+    };
+  }
+  try {
+    await supabaseRequest('/rest/v1/store_settings?select=id&limit=1');
+    return { ok: true, message: 'Connected to Supabase REST API.' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Connection failed',
+    };
+  }
+}

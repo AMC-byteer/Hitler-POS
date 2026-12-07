@@ -1,0 +1,2660 @@
+import { useEffect, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  Clock,
+  Download,
+  LogOut,
+  Plus,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  ScanFace,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  UserCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import {
+  activeAttendanceForStaff,
+  buildItemReturnsReport,
+  buildItemSalesReport,
+  canUsePlatformFaceId,
+  csv,
+  FACE_ID_EXPIRY_MS,
+  formatRemaining,
+  formatWorked,
+  money,
+  saleAmounts,
+  workedMinutes,
+  type AttendanceSession,
+  type OwnerAccount,
+  type Product,
+  type Role,
+  type Sale,
+  type StaffMember,
+  type State,
+} from './data';
+import {
+  isSupabaseConfigured,
+  signInOwnerWithSupabase,
+  signUpOwnerWithSupabase,
+} from './lib/supabase';
+import { Button } from './ui';
+
+export function LoginScreen({
+  db,
+  onOwnerLogin,
+  onOwnerSignUp,
+  onStaffFaceLogin,
+  onStaffFaceSignUp,
+}: {
+  db: State;
+  onOwnerLogin: (owner: OwnerAccount, accessToken?: string) => void;
+  onOwnerSignUp: (
+    payload: {
+      id?: string;
+      name: string;
+      storeName: string;
+      email: string;
+      phone: string;
+      password: string;
+    },
+    accessToken?: string,
+  ) => void;
+  onStaffFaceLogin: (staff: StaffMember) => Promise<void>;
+  onStaffFaceSignUp: (payload: {
+    name: string;
+    code: string;
+    phone: string;
+  }) => Promise<void>;
+}) {
+  const activeStaff = db.staff.filter((s) => s.active);
+  const [tab, setTab] = useState<Role>(activeStaff.length ? 'Staff' : 'Owner');
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [passwordVisible, setPasswordVisible] = useState(false);
+
+  // Staff sign in & Face ID sign up state
+  const [selectedId, setSelectedId] = useState(activeStaff[0]?.id ?? '');
+  const [staffName, setStaffName] = useState('');
+  const [staffCode, setStaffCode] = useState(
+    `STAFF-${String(db.staff.length + 1).padStart(3, '0')}`,
+  );
+  const [staffPhone, setStaffPhone] = useState('');
+  const [facePhase, setFacePhase] = useState<'idle' | 'scanning' | 'verified'>(
+    'idle',
+  );
+
+  // Owner sign in & sign up state (empty by default; uses database or sign up)
+  const [ownerEmail, setOwnerEmail] = useState('');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [signupOwnerName, setSignupOwnerName] = useState('');
+  const [signupStoreName, setSignupStoreName] = useState(
+    db.settings.name || 'Kyntrix POS',
+  );
+  const [signupOwnerEmail, setSignupOwnerEmail] = useState('');
+  const [signupOwnerPhone, setSignupOwnerPhone] = useState('');
+  const [signupOwnerPass, setSignupOwnerPass] = useState('');
+  const [signupOwnerConfirm, setSignupOwnerConfirm] = useState('');
+
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [webAuthnReady, setWebAuthnReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    void canUsePlatformFaceId().then(setWebAuthnReady);
+  }, []);
+
+  const currentStaff =
+    activeStaff.find((s) => s.id === selectedId) ?? activeStaff[0] ?? null;
+
+  async function runFaceAnimation(action: () => Promise<void>) {
+    setErr('');
+    setBusy(true);
+    setFacePhase('scanning');
+    try {
+      await new Promise((r) => setTimeout(r, 550));
+      await action();
+      setFacePhase('verified');
+    } catch (e: any) {
+      setFacePhase('idle');
+      setErr(e?.message || 'Face ID verification failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFaceLogin() {
+    if (!currentStaff) return;
+    await runFaceAnimation(() => onStaffFaceLogin(currentStaff));
+  }
+
+  async function handleFaceSignUp(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = staffName.trim();
+    const cleanCode = staffCode.trim().toUpperCase();
+    const cleanPhone = staffPhone.trim();
+    if (cleanName.length < 2) return setErr('Enter staff full name');
+    if (cleanCode.length < 3) return setErr('Enter a valid staff code');
+    if (
+      db.staff.some((s) => s.code.toUpperCase() === cleanCode)
+    )
+      return setErr(`Staff code ${cleanCode} already exists`);
+    if (cleanPhone.length < 8) return setErr('Enter a valid mobile number');
+    await runFaceAnimation(() =>
+      onStaffFaceSignUp({
+        name: cleanName,
+        code: cleanCode,
+        phone: cleanPhone,
+      }),
+    );
+  }
+
+  async function handleOwnerSignIn(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    const email = ownerEmail.trim().toLowerCase();
+    if (isSupabaseConfigured()) {
+      setBusy(true);
+      try {
+        const { owner, accessToken } = await signInOwnerWithSupabase(
+          email,
+          ownerPassword,
+        );
+        onOwnerLogin({ ...owner, password: ownerPassword }, accessToken);
+        return;
+      } catch (ex: any) {
+        setErr(ex?.message || 'Database owner login failed');
+        setBusy(false);
+        return;
+      }
+    }
+    if (!db.owners.length) {
+      return setErr(
+        'No owner account configured yet. Connect Supabase in .env.local or create an Owner account below.',
+      );
+    }
+    const found = db.owners.find(
+      (o) =>
+        o.email.toLowerCase() === email && o.password === ownerPassword,
+    );
+    if (!found) {
+      return setErr('Invalid owner email or password');
+    }
+    onOwnerLogin(found);
+  }
+
+  async function handleOwnerCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    const name = signupOwnerName.trim();
+    const storeName = signupStoreName.trim();
+    const email = signupOwnerEmail.trim().toLowerCase();
+    const phone = signupOwnerPhone.trim();
+    if (name.length < 2) return setErr('Enter owner full name');
+    if (storeName.length < 2) return setErr('Enter your store name');
+    if (!email.includes('@')) return setErr('Enter a valid email address');
+    if (
+      !isSupabaseConfigured() &&
+      db.owners.some((o) => o.email.toLowerCase() === email)
+    )
+      return setErr('An owner account with this email already exists');
+    if (signupOwnerPass.length < 6)
+      return setErr('Password must be at least 6 characters');
+    if (signupOwnerPass !== signupOwnerConfirm)
+      return setErr('Passwords do not match');
+    let supabaseId: string | undefined;
+    let supabaseToken: string | undefined;
+    if (isSupabaseConfigured()) {
+      setBusy(true);
+      try {
+        const signed = await signUpOwnerWithSupabase({
+          name,
+          storeName,
+          email,
+          phone,
+          password: signupOwnerPass,
+        });
+        supabaseId = signed.owner.id;
+        supabaseToken = signed.accessToken;
+      } catch (ex: any) {
+        setBusy(false);
+        return setErr(ex?.message || 'Unable to register owner in Supabase');
+      } finally {
+        setBusy(false);
+      }
+    }
+    onOwnerSignUp(
+      {
+        id: supabaseId,
+        name,
+        storeName,
+        email,
+        phone,
+        password: signupOwnerPass,
+      },
+      supabaseToken,
+    );
+  }
+
+  const biometricBadge = webAuthnReady
+    ? 'Device Face ID / Passkey Ready'
+    : 'Biometric Preview Mode';
+
+  return (
+    <div className="login">
+      <div className="login-art">
+        <div className="brand-mark">
+          K<span>✦</span>
+        </div>
+        <h1>
+          Retail,
+          <br />
+          refined.
+        </h1>
+        <p>
+          Complete store management for Owners on laptop & mobile, and fast
+          mobile POS for Staff with Face ID attendance.
+        </p>
+        <div className="login-features">
+          <div>
+            <ShieldCheck size={18} />
+            <div>
+              <b>Owner Laptop & Mobile</b>
+              <small>Inventory tables, 3-price reports & staff control</small>
+            </div>
+          </div>
+          <div>
+            <ScanFace size={18} />
+            <div>
+              <b>Staff Face ID Sign Up & Login</b>
+              <small>Automatic attendance check-in with 5-hour expiry</small>
+            </div>
+          </div>
+          <div>
+            <Sparkles size={18} />
+            <div>
+              <b>MRP · Discount · Sale Price</b>
+              <small>Staff-entered checkout discounts across every bill</small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="login-form">
+        <div className="auth-header-row">
+          <div className="brand">
+            <div className="brand-mark">
+              K<span>✦</span>
+            </div>
+            {db.settings.name}
+          </div>
+          <span className="badge">
+            {tab === 'Staff' ? 'Mobile POS' : 'Laptop & Mobile'}
+          </span>
+        </div>
+
+        <div>
+          <h2>
+            {mode === 'signin'
+              ? tab === 'Staff'
+                ? 'Staff Face ID Sign In'
+                : 'Owner Sign In'
+              : tab === 'Staff'
+                ? 'Staff Face ID Sign Up'
+                : 'Create Owner Account'}
+          </h2>
+          <p className="muted" style={{ marginTop: 4 }}>
+            {tab === 'Staff'
+              ? mode === 'signin'
+                ? 'Verify Face ID to open Mobile POS and start your 5-hour attendance.'
+                : 'Register your staff profile and enroll Face ID in one step.'
+              : mode === 'signin'
+                ? 'Sign in to manage stock, reports, billing, and staff attendance.'
+                : 'Set up your store owner account for laptop and mobile access.'}
+          </p>
+        </div>
+
+        <div className="role-tabs" role="tablist" aria-label="Account role">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'Staff'}
+            className={tab === 'Staff' ? 'active' : ''}
+            onClick={() => {
+              setTab('Staff');
+              setErr('');
+              setFacePhase('idle');
+            }}
+          >
+            <ScanFace size={16} /> Staff (Mobile POS)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'Owner'}
+            className={tab === 'Owner' ? 'active' : ''}
+            onClick={() => {
+              setTab('Owner');
+              setErr('');
+              setFacePhase('idle');
+            }}
+          >
+            <ShieldCheck size={16} /> Owner (Laptop & Mobile)
+          </button>
+        </div>
+
+        <div className="auth-mode-tabs" role="tablist" aria-label="Auth mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signin'}
+            className={mode === 'signin' ? 'active' : ''}
+            onClick={() => {
+              setMode('signin');
+              setErr('');
+              setFacePhase('idle');
+            }}
+          >
+            <UserCheck size={15} />{' '}
+            {tab === 'Staff' ? 'Face ID Sign In' : 'Sign In'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'signup'}
+            className={mode === 'signup' ? 'active' : ''}
+            onClick={() => {
+              setMode('signup');
+              setErr('');
+              setFacePhase('idle');
+            }}
+          >
+            <UserPlus size={15} />{' '}
+            {tab === 'Staff' ? 'Face ID Sign Up' : 'Sign Up'}
+          </button>
+        </div>
+
+        {tab === 'Staff' && mode === 'signin' && (
+          <div className="face-login-box">
+            {activeStaff.length ? (
+              <>
+                <div className="staff-picker-list">
+                  {activeStaff.map((s) => {
+                    const selected = s.id === currentStaff?.id;
+                    const shiftActive = !!activeAttendanceForStaff(
+                      db.attendance,
+                      s.id,
+                    );
+                    return (
+                      <button
+                        type="button"
+                        key={s.id}
+                        className={`staff-picker-item ${selected ? 'selected' : ''}`}
+                        onClick={() => {
+                          setSelectedId(s.id);
+                          setErr('');
+                          setFacePhase('idle');
+                        }}
+                      >
+                        <div className="avatar">
+                          {s.name
+                            .split(' ')
+                            .map((n) => n[0])
+                            .slice(0, 2)
+                            .join('')}
+                        </div>
+                        <div className="staff-picker-meta">
+                          <b>{s.name}</b>
+                          <small>
+                            {s.code} · {s.phone}
+                          </small>
+                        </div>
+                        <span
+                          className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
+                        >
+                          {shiftActive
+                            ? 'On shift'
+                            : s.faceEnrolled
+                              ? 'Face ID'
+                              : 'Setup Face ID'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className={`face-card ${facePhase}`}>
+                  <div className={`face-icon-ring ${facePhase}`}>
+                    {facePhase === 'verified' ? (
+                      <CheckCircle2 size={32} />
+                    ) : (
+                      <ScanFace size={32} />
+                    )}
+                    {facePhase === 'scanning' && <span className="face-scan-line" />}
+                  </div>
+                  <b>
+                    {facePhase === 'scanning'
+                      ? 'Scanning Face ID…'
+                      : facePhase === 'verified'
+                        ? 'Face ID Verified'
+                        : currentStaff?.faceEnrolled
+                          ? `Ready for ${currentStaff.name}`
+                          : `First-time Face ID setup for ${currentStaff?.name}`}
+                  </b>
+                  <p className="muted">
+                    Face ID sign-in opens Mobile POS and records attendance for{' '}
+                    <b>5 hours</b> before requiring re-check-in.
+                  </p>
+                  <span className="biometric-pill">{biometricBadge}</span>
+                </div>
+
+                {err && (
+                  <p role="alert" className="info-note auth-error">
+                    {err}
+                  </p>
+                )}
+
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleFaceLogin()}
+                >
+                  <ScanFace size={17} />
+                  {busy
+                    ? 'Verifying Face ID…'
+                    : currentStaff?.faceEnrolled
+                      ? 'Verify Face ID & Sign In'
+                      : 'Enroll Face ID & Sign In'}
+                </Button>
+                <button
+                  type="button"
+                  className="text-button auth-switch-link"
+                  onClick={() => {
+                    setMode('signup');
+                    setErr('');
+                  }}
+                >
+                  New staff member? Register & enroll Face ID →
+                </button>
+              </>
+            ) : (
+              <div className="face-card">
+                <p className="muted">
+                  No active staff profiles yet. Switch to <b>Face ID Sign Up</b>{' '}
+                  to create your first staff account.
+                </p>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setMode('signup');
+                    setErr('');
+                  }}
+                >
+                  <UserPlus size={16} /> Go to Face ID Sign Up
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'Staff' && mode === 'signup' && (
+          <form className="face-login-box" onSubmit={handleFaceSignUp}>
+            <div className="signup-steps">
+              <span className="active">1. Staff Profile</span>
+              <span className={facePhase !== 'idle' ? 'active' : ''}>
+                2. Face ID Scan
+              </span>
+              <span className={facePhase === 'verified' ? 'active' : ''}>
+                3. 5h Shift Active
+              </span>
+            </div>
+            <label>
+              Full name
+              <input
+                required
+                value={staffName}
+                onChange={(e) => setStaffName(e.target.value)}
+                placeholder="Enter full name"
+              />
+            </label>
+            <div className="auth-two-col">
+              <label>
+                Staff code
+                <input
+                  required
+                  value={staffCode}
+                  onChange={(e) => setStaffCode(e.target.value)}
+                  placeholder="STAFF-001"
+                />
+              </label>
+              <label>
+                Mobile number
+                <input
+                  required
+                  type="tel"
+                  value={staffPhone}
+                  onChange={(e) => setStaffPhone(e.target.value)}
+                  placeholder="Enter mobile number"
+                />
+              </label>
+            </div>
+
+            <div className={`face-card compact ${facePhase}`}>
+              <div className={`face-icon-ring ${facePhase}`}>
+                {facePhase === 'verified' ? (
+                  <CheckCircle2 size={28} />
+                ) : (
+                  <ScanFace size={28} />
+                )}
+                {facePhase === 'scanning' && <span className="face-scan-line" />}
+              </div>
+              <b>
+                {facePhase === 'scanning'
+                  ? 'Enrolling Face ID…'
+                  : facePhase === 'verified'
+                    ? 'Face ID Enrolled ✓'
+                    : 'Face ID Enrollment'}
+              </b>
+              <small>
+                Your Face ID will be bound to this account for 5-hour attendance
+                check-ins. ({biometricBadge})
+              </small>
+            </div>
+
+            {err && (
+              <p role="alert" className="info-note auth-error">
+                {err}
+              </p>
+            )}
+
+            <Button type="submit" disabled={busy}>
+              <ScanFace size={17} />
+              {busy ? 'Enrolling Face ID…' : 'Sign Up & Enroll Face ID'}
+            </Button>
+          </form>
+        )}
+
+        {tab === 'Owner' && mode === 'signin' && (
+          <form className="owner-login-form" onSubmit={handleOwnerSignIn}>
+            <label>
+              Owner email
+              <input
+                required
+                type="email"
+                autoComplete="username"
+                value={ownerEmail}
+                onChange={(e) => setOwnerEmail(e.target.value)}
+                placeholder="Enter owner email"
+              />
+            </label>
+            <label>
+              Password
+              <input
+                required
+                minLength={4}
+                type={passwordVisible ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={ownerPassword}
+                onChange={(e) => setOwnerPassword(e.target.value)}
+                placeholder="Enter password"
+              />
+            </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={passwordVisible}
+                onChange={(e) => setPasswordVisible(e.target.checked)}
+              />{' '}
+              Show password
+            </label>
+            {err && (
+              <p role="alert" className="info-note auth-error">
+                {err}
+              </p>
+            )}
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Signing in…' : 'Sign In as Owner'}
+            </Button>
+            <small className="muted">
+              {isSupabaseConfigured()
+                ? 'Connected to Supabase database authentication.'
+                : 'Uses your database Owner account (connect .env.local or sign up below).'}
+            </small>
+          </form>
+        )}
+
+        {tab === 'Owner' && mode === 'signup' && (
+          <form className="owner-login-form" onSubmit={handleOwnerCreate}>
+            <div className="auth-two-col">
+              <label>
+                Owner name
+                <input
+                  required
+                  value={signupOwnerName}
+                  onChange={(e) => setSignupOwnerName(e.target.value)}
+                  placeholder="Enter owner name"
+                />
+              </label>
+              <label>
+                Store name
+                <input
+                  required
+                  value={signupStoreName}
+                  onChange={(e) => setSignupStoreName(e.target.value)}
+                  placeholder="Enter store name"
+                />
+              </label>
+            </div>
+            <div className="auth-two-col">
+              <label>
+                Owner email
+                <input
+                  required
+                  type="email"
+                  value={signupOwnerEmail}
+                  onChange={(e) => setSignupOwnerEmail(e.target.value)}
+                  placeholder="Enter owner email"
+                />
+              </label>
+              <label>
+                Mobile number
+                <input
+                  required
+                  type="tel"
+                  value={signupOwnerPhone}
+                  onChange={(e) => setSignupOwnerPhone(e.target.value)}
+                  placeholder="Enter mobile number"
+                />
+              </label>
+            </div>
+            <div className="auth-two-col">
+              <label>
+                Password
+                <input
+                  required
+                  minLength={6}
+                  type={passwordVisible ? 'text' : 'password'}
+                  value={signupOwnerPass}
+                  onChange={(e) => setSignupOwnerPass(e.target.value)}
+                  placeholder="Min 6 characters"
+                />
+              </label>
+              <label>
+                Confirm password
+                <input
+                  required
+                  minLength={6}
+                  type={passwordVisible ? 'text' : 'password'}
+                  value={signupOwnerConfirm}
+                  onChange={(e) => setSignupOwnerConfirm(e.target.value)}
+                  placeholder="Re-enter password"
+                />
+              </label>
+            </div>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={passwordVisible}
+                onChange={(e) => setPasswordVisible(e.target.checked)}
+              />{' '}
+              Show passwords
+            </label>
+            {err && (
+              <p role="alert" className="info-note auth-error">
+                {err}
+              </p>
+            )}
+            <Button type="submit" disabled={busy}>
+              <UserPlus size={16} />{' '}
+              {busy ? 'Creating Owner Account…' : 'Create Owner Account'}
+            </Button>
+            <small className="muted">
+              {isSupabaseConfigured()
+                ? 'Saves Owner account directly to Supabase database.'
+                : 'Supabase env not active yet — restart npm run dev after saving .env.'}
+            </small>
+          </form>
+        )}
+
+        <small className="auth-footer-note">
+          Staff signs into the Mobile POS layout · Owner accesses both Laptop &
+          Mobile.
+        </small>
+      </div>
+    </div>
+  );
+}
+
+export function FaceIdReCheckInGate({
+  staff,
+  lastSession,
+  onVerify,
+  onLogout,
+}: {
+  staff: StaffMember;
+  lastSession: AttendanceSession | null;
+  onVerify: () => Promise<void>;
+  onLogout: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const expired =
+    lastSession &&
+    lastSession.checkOut === lastSession.expiresAt &&
+    Date.now() >= Date.parse(lastSession.expiresAt);
+
+  return (
+    <div className="recheckin-gate">
+      <div className="card recheckin-card">
+        <div className="face-icon-ring">
+          <ScanFace size={36} />
+        </div>
+        <span className="badge amber">
+          {expired ? '5-Hour Face ID Expired' : 'Face ID Check-In Required'}
+        </span>
+        <h2>
+          {expired
+            ? 'Verify Face ID to continue'
+            : 'Start your attendance shift'}
+        </h2>
+        <p className="muted">
+          {expired
+            ? `${staff.name}, your 5-hour Face ID attendance window ended at ${new Date(lastSession!.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}. Complete Face ID check-in once more to start a new 5-hour session.`
+            : `${staff.name}, verify Face ID to record your attendance check-in and unlock mobile billing for 5 hours.`}
+        </p>
+        {lastSession && (
+          <div className="info-note">
+            Last shift: {new Date(lastSession.checkIn).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}{' '}
+            →{' '}
+            {lastSession.checkOut
+              ? new Date(lastSession.checkOut).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+              : 'Active'}{' '}
+            ({formatWorked(workedMinutes(lastSession))})
+          </div>
+        )}
+        {err && (
+          <p role="alert" className="info-note">
+            {err}
+          </p>
+        )}
+        <Button
+          disabled={busy}
+          onClick={async () => {
+            setErr('');
+            setBusy(true);
+            try {
+              await onVerify();
+            } catch (e: any) {
+              setErr(e?.message || 'Face ID check-in failed');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <ScanFace size={18} />
+          {busy
+            ? 'Checking Face ID…'
+            : expired
+              ? 'Face ID Re-Check-In (Start Next 5h)'
+              : 'Check In with Face ID'}
+        </Button>
+        <Button variant="outline" onClick={onLogout}>
+          <LogOut size={16} /> Sign out
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function StaffMobileHome({
+  db,
+  staff,
+  activeShift,
+  nowMs,
+  onNavigate,
+  onCheckOut,
+  onSimulateExpiry,
+}: {
+  db: State;
+  staff: StaffMember;
+  activeShift: AttendanceSession | null;
+  nowMs: number;
+  onNavigate: (page: string) => void;
+  onCheckOut: () => void;
+  onSimulateExpiry: () => void;
+}) {
+  const todayStr = new Date(nowMs).toDateString();
+  const myTodaySales = db.sales.filter(
+    (s) =>
+      new Date(s.date).toDateString() === todayStr &&
+      (s.staffId === staff.id || s.cashier === staff.name),
+  );
+  const summary = myTodaySales.reduce(
+    (acc, s) => {
+      const a = saleAmounts(s);
+      return {
+        mrp: acc.mrp + a.mrp,
+        discount: acc.discount + a.discount,
+        afterDiscount: acc.afterDiscount + a.afterDiscount,
+        payable: acc.payable + a.payable,
+      };
+    },
+    { mrp: 0, discount: 0, afterDiscount: 0, payable: 0 },
+  );
+
+  return (
+    <div className="staff-home">
+      <div className="card shift-hero">
+        <div className="shift-hero-top">
+          <div>
+            <span className="badge">
+              {activeShift ? 'Face ID Checked In' : 'Not Checked In'}
+            </span>
+            <h3>{staff.name}</h3>
+            <small>{staff.code} · Mobile POS</small>
+          </div>
+          <div className="face-pill">
+            <Clock size={12} />
+            <b>
+              {activeShift
+                ? formatRemaining(activeShift.expiresAt, nowMs)
+                : 'Expired'}
+            </b>
+          </div>
+        </div>
+        {activeShift && (
+          <div className="shift-meta">
+            <div>
+              <small>Check-in</small>
+              <b>
+                {new Date(activeShift.checkIn).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </b>
+            </div>
+            <div>
+              <small>5h Expiry</small>
+              <b>
+                {new Date(activeShift.expiresAt).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </b>
+            </div>
+            <div>
+              <small>Worked</small>
+              <b>{formatWorked(workedMinutes(activeShift, nowMs))}</b>
+            </div>
+          </div>
+        )}
+        <div className="shift-actions-grid">
+          <Button onClick={() => onNavigate('New Billing')}>
+            <ShoppingBag size={15} /> New Bill
+          </Button>
+          <Button variant="outline" onClick={onCheckOut}>
+            <LogOut size={14} /> Check out
+          </Button>
+        </div>
+        <button
+          type="button"
+          className="text-button test-expiry-link"
+          onClick={onSimulateExpiry}
+        >
+          <Clock size={12} /> Test 5h Face ID expiry
+        </button>
+      </div>
+
+      <div className="kpi-grid">
+        <div className="kpi card">
+          <div className="kpi-top">
+            <span>My bills today</span>
+            <Receipt size={16} />
+          </div>
+          <strong>{String(myTodaySales.length).padStart(2, '0')}</strong>
+          <small className="muted">Payable {money(summary.payable)}</small>
+        </div>
+        <div className="kpi card">
+          <div className="kpi-top">
+            <span>Total MRP</span>
+            <ShoppingBag size={16} />
+          </div>
+          <strong>{money(summary.mrp)}</strong>
+          <small className="muted">Before discounts</small>
+        </div>
+        <div className="kpi card">
+          <div className="kpi-top">
+            <span>Total discount</span>
+            <RotateCcw size={16} />
+          </div>
+          <strong className="amber">{money(summary.discount)}</strong>
+          <small className="muted">Catalog + bill off</small>
+        </div>
+        <div className="kpi card">
+          <div className="kpi-top">
+            <span>After discount</span>
+            <CheckCircle2 size={16} />
+          </div>
+          <strong className="green">{money(summary.afterDiscount)}</strong>
+          <small className="muted">Net sale amount</small>
+        </div>
+      </div>
+
+      <div className="more-grid">
+        <button className="card" onClick={() => onNavigate('New Billing')}>
+          <ShoppingBag size={22} />
+          <span>New Billing</span>
+        </button>
+        <button className="card" onClick={() => onNavigate('Sales History')}>
+          <Receipt size={22} />
+          <span>Invoices</span>
+        </button>
+        <button
+          className="card"
+          onClick={() => onNavigate('Returns & Exchanges')}
+        >
+          <RotateCcw size={22} />
+          <span>Sales Return</span>
+        </button>
+        <button className="card" onClick={() => onNavigate('Customers')}>
+          <Users size={22} />
+          <span>Customers</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function StaffAttendanceView({
+  db,
+  isOwner,
+  currentStaff,
+  nowMs,
+  onAddStaff,
+  onEditStaff,
+  onResetFace,
+  onFaceCheckIn,
+  onCheckOut,
+  onSimulateExpiry,
+}: {
+  db: State;
+  isOwner: boolean;
+  currentStaff: StaffMember | null;
+  nowMs: number;
+  onAddStaff: () => void;
+  onEditStaff: (s: StaffMember) => void;
+  onResetFace: (s: StaffMember) => void;
+  onFaceCheckIn: (s: StaffMember, source: 'face-id' | 're-checkin') => Promise<void>;
+  onCheckOut: (staffId: string) => void;
+  onSimulateExpiry: (staffId: string) => void;
+}) {
+  const [staffFilter, setStaffFilter] = useState('All staff');
+  const [busy, setBusy] = useState(false);
+
+  const visibleSessions = db.attendance.filter((a) =>
+    isOwner
+      ? staffFilter === 'All staff' || a.staffId === staffFilter
+      : a.staffId === currentStaff?.id,
+  );
+
+  const activeCount = db.staff.filter(
+    (s) => !!activeAttendanceForStaff(db.attendance, s.id, nowMs),
+  ).length;
+
+  const totalMinutesLogged = visibleSessions.reduce(
+    (sum, a) => sum + workedMinutes(a, nowMs),
+    0,
+  );
+
+  const myActive = currentStaff
+    ? activeAttendanceForStaff(db.attendance, currentStaff.id, nowMs)
+    : null;
+
+  return (
+    <div className="attendance-page">
+      {!isOwner && currentStaff && (
+        <section className="card shift-hero">
+          <div className="shift-hero-top">
+            <div>
+              <span className={`badge ${myActive ? '' : 'amber'}`}>
+                {myActive ? 'On shift · Face ID active' : 'Re-check-in needed'}
+              </span>
+              <h3>{currentStaff.name}</h3>
+              <small>
+                5-hour Face ID attendance cycle · Auto-closes at 5h expiry
+              </small>
+            </div>
+            <div className="face-pill">
+              <Clock size={14} />
+              <b>
+                {myActive
+                  ? formatRemaining(myActive.expiresAt, nowMs)
+                  : 'Session ended'}
+              </b>
+            </div>
+          </div>
+          {myActive && (
+            <div className="shift-meta">
+              <div>
+                <small>Check-in</small>
+                <b>
+                  {new Date(myActive.checkIn).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </b>
+              </div>
+              <div>
+                <small>5h Expiry</small>
+                <b>
+                  {new Date(myActive.expiresAt).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </b>
+              </div>
+              <div>
+                <small>Worked</small>
+                <b>{formatWorked(workedMinutes(myActive, nowMs))}</b>
+              </div>
+            </div>
+          )}
+          <div className="shift-actions">
+            {myActive ? (
+              <>
+                <Button
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onFaceCheckIn(currentStaff, 're-checkin');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={15} /> Face ID Re-Check-In
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => onCheckOut(currentStaff.id)}
+                >
+                  Check out
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => onSimulateExpiry(currentStaff.id)}
+                >
+                  Test 5h expiry
+                </Button>
+              </>
+            ) : (
+              <Button
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await onFaceCheckIn(currentStaff, 're-checkin');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <ScanFace size={16} /> Check in with Face ID
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {isOwner && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi card">
+              <div className="kpi-top">
+                <span>Staff members</span>
+                <Users size={17} />
+              </div>
+              <strong>{String(db.staff.length).padStart(2, '0')}</strong>
+              <small className="muted">
+                {db.staff.filter((s) => s.active).length} active accounts
+              </small>
+            </div>
+            <div className="kpi card">
+              <div className="kpi-top">
+                <span>Currently on shift</span>
+                <UserCheck size={17} />
+              </div>
+              <strong className="green">
+                {String(activeCount).padStart(2, '0')}
+              </strong>
+              <small className="muted">Active 5h Face ID sessions</small>
+            </div>
+            <div className="kpi card">
+              <div className="kpi-top">
+                <span>Face ID enrolled</span>
+                <ScanFace size={17} />
+              </div>
+              <strong>
+                {String(db.staff.filter((s) => s.faceEnrolled).length).padStart(
+                  2,
+                  '0',
+                )}
+              </strong>
+              <small className="muted">Biometric ready</small>
+            </div>
+            <div className="kpi card">
+              <div className="kpi-top">
+                <span>Total hours logged</span>
+                <Clock size={17} />
+              </div>
+              <strong>{formatWorked(totalMinutesLogged)}</strong>
+              <small className="muted">
+                {visibleSessions.length} attendance shifts
+              </small>
+            </div>
+          </div>
+
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <h3>Staff directory & Face ID status</h3>
+                <p>
+                  Staff sign in through the mobile POS using Face ID. Sessions
+                  expire every 5 hours.
+                </p>
+              </div>
+              <Button onClick={onAddStaff}>
+                <Plus size={16} /> Add staff
+              </Button>
+            </div>
+            <div className="table-wrap desktop-table-only">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Staff</th>
+                    <th>Code & phone</th>
+                    <th>Face ID</th>
+                    <th>Current shift</th>
+                    <th>Total worked</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {db.staff.map((s) => {
+                    const active = activeAttendanceForStaff(
+                      db.attendance,
+                      s.id,
+                      nowMs,
+                    );
+                    const totalMin = db.attendance
+                      .filter((a) => a.staffId === s.id)
+                      .reduce((sum, a) => sum + workedMinutes(a, nowMs), 0);
+                    return (
+                      <tr key={s.id}>
+                        <td>
+                          <b>{s.name}</b>
+                          <small>{s.active ? 'Active' : 'Inactive'}</small>
+                        </td>
+                        <td>
+                          {s.code}
+                          <small>{s.phone}</small>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
+                          >
+                            {s.faceEnrolled
+                              ? s.enrolledMode === 'webauthn'
+                                ? 'Device Face ID'
+                                : 'Demo Face ID'
+                              : 'Not enrolled'}
+                          </span>
+                        </td>
+                        <td>
+                          {active ? (
+                            <span className="badge">
+                              On shift · {formatRemaining(active.expiresAt, nowMs)}
+                            </span>
+                          ) : (
+                            <span className="muted">Off shift</span>
+                          )}
+                        </td>
+                        <td>
+                          <b>{formatWorked(totalMin)}</b>
+                        </td>
+                        <td>
+                          <div className="inline-actions">
+                            <Button
+                              variant="outline"
+                              onClick={() => onEditStaff(s)}
+                            >
+                              Edit
+                            </Button>
+                            {s.faceEnrolled && (
+                              <Button
+                                variant="outline"
+                                onClick={() => onResetFace(s)}
+                              >
+                                Reset Face ID
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="mobile-cards-only">
+              {db.staff.map((s) => {
+                const active = activeAttendanceForStaff(
+                  db.attendance,
+                  s.id,
+                  nowMs,
+                );
+                const totalMin = db.attendance
+                  .filter((a) => a.staffId === s.id)
+                  .reduce((sum, a) => sum + workedMinutes(a, nowMs), 0);
+                return (
+                  <div key={s.id} className="mobile-record-card">
+                    <div className="mobile-record-top">
+                      <div className="mobile-record-title">
+                        <b>{s.name}</b>
+                        <span>
+                          {s.code} · {s.phone}
+                        </span>
+                      </div>
+                      <span
+                        className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
+                      >
+                        {s.faceEnrolled ? 'Face ID' : 'Unenrolled'}
+                      </span>
+                    </div>
+                    <div className="mobile-record-sub">
+                      <span>
+                        {active
+                          ? `On shift · ${formatRemaining(active.expiresAt, nowMs)}`
+                          : 'Off shift'}
+                      </span>
+                      <b>Worked {formatWorked(totalMin)}</b>
+                    </div>
+                    <div className="inline-actions">
+                      <Button variant="outline" onClick={() => onEditStaff(s)}>
+                        Edit
+                      </Button>
+                      {s.faceEnrolled && (
+                        <Button
+                          variant="outline"
+                          onClick={() => onResetFace(s)}
+                        >
+                          Reset Face ID
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
+
+      <section className="card section-space">
+        <div className="section-head">
+          <div>
+            <h3>Attendance calculation log (5-hour Face ID cycle)</h3>
+            <p>
+              Each Face ID check-in opens a 5-hour shift. Expired sessions
+              automatically cap at 5h 00m until the next Face ID check-in.
+            </p>
+          </div>
+          {isOwner && (
+            <div className="inline-actions">
+              <select
+                aria-label="Filter by staff"
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+              >
+                <option value="All staff">All staff</option>
+                {db.staff.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <Button
+                variant="outline"
+                onClick={() =>
+                  csv(
+                    visibleSessions.map((a) => ({
+                      Staff: a.staffName,
+                      CheckIn: a.checkIn,
+                      CheckOut: a.checkOut ?? '',
+                      ExpiresAt: a.expiresAt,
+                      Method: a.source,
+                      Worked: formatWorked(workedMinutes(a, nowMs)),
+                    })),
+                    'attendance.csv',
+                  )
+                }
+              >
+                <Download size={15} /> Export
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Staff</th>
+                <th>Check-in</th>
+                <th>5h Expiry / Check-out</th>
+                <th>Method</th>
+                <th>Worked</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleSessions.map((a) => {
+                const isOpen = !a.checkOut && nowMs < Date.parse(a.expiresAt);
+                const expiredAuto =
+                  a.checkOut === a.expiresAt ||
+                  (!a.checkOut && nowMs >= Date.parse(a.expiresAt));
+                return (
+                  <tr key={a.id}>
+                    <td>
+                      <b>{a.staffName}</b>
+                      <small>
+                        {new Date(a.checkIn).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </small>
+                    </td>
+                    <td>
+                      {new Date(a.checkIn).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td>
+                      {new Date(a.checkOut ?? a.expiresAt).toLocaleTimeString(
+                        'en-IN',
+                        {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        },
+                      )}
+                      <small>
+                        {a.checkOut
+                          ? expiredAuto
+                            ? 'Auto-closed at 5h expiry'
+                            : 'Checked out'
+                          : formatRemaining(a.expiresAt, nowMs)}
+                      </small>
+                    </td>
+                    <td>
+                      <span className="payment-tag">
+                        {a.source === 're-checkin'
+                          ? 'Face ID Re-Check-In'
+                          : a.source === 'face-id'
+                            ? 'Face ID Login'
+                            : 'Manual'}
+                      </span>
+                    </td>
+                    <td>
+                      <b>{formatWorked(workedMinutes(a, nowMs))}</b>
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${isOpen ? '' : expiredAuto ? 'amber' : ''}`}
+                      >
+                        {isOpen
+                          ? 'On shift'
+                          : expiredAuto
+                            ? '5h Expired'
+                            : 'Completed'}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {!visibleSessions.length && (
+            <div className="empty">No attendance sessions recorded yet.</div>
+          )}
+        </div>
+        <div className="mobile-cards-only">
+          {visibleSessions.map((a) => {
+            const isOpen = !a.checkOut && nowMs < Date.parse(a.expiresAt);
+            const expiredAuto =
+              a.checkOut === a.expiresAt ||
+              (!a.checkOut && nowMs >= Date.parse(a.expiresAt));
+            return (
+              <div key={a.id} className="mobile-record-card">
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <b>{a.staffName}</b>
+                    <span>
+                      {new Date(a.checkIn).toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                      })}
+                    </span>
+                  </div>
+                  <div className="mobile-record-badges">
+                    <span className="payment-tag">
+                      {a.source === 're-checkin'
+                        ? 'Re-Check-In'
+                        : a.source === 'face-id'
+                          ? 'Face ID'
+                          : 'Manual'}
+                    </span>
+                    <span
+                      className={`badge ${isOpen ? '' : expiredAuto ? 'amber' : ''}`}
+                    >
+                      {isOpen
+                        ? 'On shift'
+                        : expiredAuto
+                          ? '5h Expired'
+                          : 'Completed'}
+                    </span>
+                  </div>
+                </div>
+                <div className="mobile-metric-grid">
+                  <div>
+                    <small>Check-in</small>
+                    <b>
+                      {new Date(a.checkIn).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </b>
+                  </div>
+                  <div>
+                    <small>{a.checkOut ? 'Check-out' : '5h Expiry'}</small>
+                    <b>
+                      {new Date(a.checkOut ?? a.expiresAt).toLocaleTimeString(
+                        'en-IN',
+                        {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        },
+                      )}
+                    </b>
+                  </div>
+                  <div>
+                    <small>Worked</small>
+                    <b className="green">
+                      {formatWorked(workedMinutes(a, nowMs))}
+                    </b>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {!visibleSessions.length && (
+            <div className="empty">No attendance sessions recorded yet.</div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function ThreePriceReportTables({
+  products,
+  sales,
+  returns,
+  period,
+  setPeriod,
+  startDate,
+  setStartDate,
+  endDate,
+  setEndDate,
+  onSelectSale,
+}: {
+  products: Product[];
+  sales: Sale[];
+  returns: any[];
+  period: string;
+  setPeriod: (p: string) => void;
+  startDate: string;
+  setStartDate: (d: string) => void;
+  endDate: string;
+  setEndDate: (d: string) => void;
+  onSelectSale: (s: Sale) => void;
+}) {
+  const [itemQuery, setItemQuery] = useState('');
+  const [soldOnly, setSoldOnly] = useState(true);
+
+  const isToday = period === 'Today';
+  const soldColLabel = isToday ? 'Today sold stock' : 'Sold stock';
+  const returnColLabel = isToday ? 'Today return stock' : 'Return stock';
+
+  const itemSales = buildItemSalesReport(products, sales);
+  const filteredItemRows = itemSales.rows.filter(
+    (r) =>
+      (!soldOnly || r.soldQty > 0) &&
+      `${r.name} ${r.sku} ${r.size} ${r.color}`
+        .toLowerCase()
+        .includes(itemQuery.toLowerCase()),
+  );
+  const filteredItemTotals = filteredItemRows.reduce(
+    (acc, r) => ({
+      stock: acc.stock + r.stock,
+      soldQty: acc.soldQty + r.soldQty,
+      remainingStock: acc.remainingStock + r.remainingStock,
+      mrp: acc.mrp + r.mrp,
+      discount: acc.discount + r.discount,
+      salePrice: acc.salePrice + r.salePrice,
+      purchasePrice: acc.purchasePrice + r.purchasePrice,
+      profitAmount: acc.profitAmount + r.profitAmount,
+    }),
+    {
+      stock: 0,
+      soldQty: 0,
+      remainingStock: 0,
+      mrp: 0,
+      discount: 0,
+      salePrice: 0,
+      purchasePrice: 0,
+      profitAmount: 0,
+    },
+  );
+
+  const itemReturns = buildItemReturnsReport(products, returns);
+  const filteredReturnRows = itemReturns.rows.filter((r) =>
+    `${r.name} ${r.sku} ${r.details}`
+      .toLowerCase()
+      .includes(itemQuery.toLowerCase()),
+  );
+  const filteredReturnTotals = filteredReturnRows.reduce(
+    (acc, r) => ({
+      stock: acc.stock + r.stock,
+      returnQty: acc.returnQty + r.returnQty,
+      remainingStock: acc.remainingStock + r.remainingStock,
+      mrp: acc.mrp + r.mrp,
+      discount: acc.discount + r.discount,
+      salePrice: acc.salePrice + r.salePrice,
+      purchasePrice: acc.purchasePrice + r.purchasePrice,
+      profitAmount: acc.profitAmount + r.profitAmount,
+    }),
+    {
+      stock: 0,
+      returnQty: 0,
+      remainingStock: 0,
+      mrp: 0,
+      discount: 0,
+      salePrice: 0,
+      purchasePrice: 0,
+      profitAmount: 0,
+    },
+  );
+
+  const prodCostById = new Map(products.map((p) => [p.id, p.cost ?? 0]));
+  const invoiceCost = (s: Sale) =>
+    Math.round(
+      s.items.reduce(
+        (sum, l) => sum + (prodCostById.get(l.product.id) ?? l.product.cost ?? 0) * l.qty,
+        0,
+      ),
+    );
+
+  const invoiceTotals = sales.reduce(
+    (acc, s) => {
+      const a = saleAmounts(s);
+      const qty = s.items.reduce((q, l) => q + l.qty, 0);
+      const purchasePrice = invoiceCost(s);
+      const profitAmount = Math.round(a.afterDiscount - purchasePrice);
+      return {
+        qty: acc.qty + qty,
+        mrp: acc.mrp + a.mrp,
+        discount: acc.discount + a.discount,
+        afterDiscount: acc.afterDiscount + a.afterDiscount,
+        purchasePrice: acc.purchasePrice + purchasePrice,
+        profitAmount: acc.profitAmount + profitAmount,
+      };
+    },
+    {
+      qty: 0,
+      mrp: 0,
+      discount: 0,
+      afterDiscount: 0,
+      purchasePrice: 0,
+      profitAmount: 0,
+    },
+  );
+
+  const periods = [
+    'Today',
+    'Yesterday',
+    'This Week',
+    'This Month',
+    'This Year',
+    'Custom',
+    'All',
+  ];
+
+  return (
+    <>
+      <section className="card report-filter-bar">
+        <div className="report-filter-top">
+          <div>
+            <h3>Day & period filter</h3>
+            <small>
+              Filter stock sales and sales return tables by day or date range.
+            </small>
+          </div>
+          <div className="period-pills">
+            {periods.map((pName) => (
+              <button
+                key={pName}
+                type="button"
+                className={period === pName ? 'active' : ''}
+                onClick={() => setPeriod(pName)}
+              >
+                {pName}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="report-filter-controls">
+          <div className="search-box">
+            <Search size={16} />
+            <input
+              placeholder="Search item, SKU, size, colour…"
+              value={itemQuery}
+              onChange={(e) => setItemQuery(e.target.value)}
+            />
+          </div>
+          {period === 'Custom' && (
+            <div className="date-control">
+              <input
+                aria-label="Report start date"
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+              <input
+                aria-label="Report end date"
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </div>
+          )}
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={soldOnly}
+              onChange={(e) => setSoldOnly(e.target.checked)}
+            />{' '}
+            Sold items only
+          </label>
+        </div>
+      </section>
+
+      <section className="card section-space">
+        <div className="section-head">
+          <div>
+            <h3>
+              Item-wise stock & sales report · {period}
+            </h3>
+            <p>
+              Items, Stock, {soldColLabel}, Remaining stock, MRP, Discount,
+              Sale price, Purchase price & Profit amount (with totals row).
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() =>
+              csv(
+                filteredItemRows.map((r) => ({
+                  Item: r.name,
+                  SKU: r.sku,
+                  Size: r.size,
+                  Colour: r.color,
+                  Stock: r.stock,
+                  [soldColLabel]: r.soldQty,
+                  Remaining_Stock: r.remainingStock,
+                  MRP: r.mrp,
+                  Discount: r.discount,
+                  Sale_Price: r.salePrice,
+                  Purchase_Price: r.purchasePrice,
+                  Profit_Amount: r.profitAmount,
+                })),
+                'item-sales-stock-report.csv',
+              )
+            }
+          >
+            <Download size={15} /> Export Sales CSV
+          </Button>
+        </div>
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Items</th>
+                <th>Stock</th>
+                <th>{soldColLabel}</th>
+                <th>Remaining stock</th>
+                <th>MRP</th>
+                <th>Discount</th>
+                <th>Sale price</th>
+                <th>Purchase price</th>
+                <th>Profit amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredItemRows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <b>{r.name}</b>
+                    <small>
+                      {r.size} · {r.color} · {r.sku} · MRP{' '}
+                      {money(r.unitMrp)} · Cost {money(r.unitCost)}
+                    </small>
+                  </td>
+                  <td>{r.stock}</td>
+                  <td>
+                    <span className={`badge ${r.soldQty > 0 ? '' : 'neutral'}`}>
+                      {r.soldQty}
+                    </span>
+                  </td>
+                  <td>
+                    <span
+                      className={`badge ${r.remainingStock <= 5 ? 'amber' : ''}`}
+                    >
+                      {r.remainingStock}
+                    </span>
+                  </td>
+                  <td>{money(r.mrp)}</td>
+                  <td className="amber">− {money(r.discount)}</td>
+                  <td>
+                    <b className="green">{money(r.salePrice)}</b>
+                  </td>
+                  <td>{money(r.purchasePrice)}</td>
+                  <td>
+                    <b className={r.profitAmount < 0 ? 'amber' : 'green'}>
+                      {money(r.profitAmount)}
+                    </b>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            {filteredItemRows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td>
+                    <b>All total ({filteredItemRows.length} items)</b>
+                  </td>
+                  <td>
+                    <b>{filteredItemTotals.stock}</b>
+                  </td>
+                  <td>
+                    <b>{filteredItemTotals.soldQty}</b>
+                  </td>
+                  <td>
+                    <b>{filteredItemTotals.remainingStock}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredItemTotals.mrp)}</b>
+                  </td>
+                  <td className="amber">
+                    <b>− {money(filteredItemTotals.discount)}</b>
+                  </td>
+                  <td className="green">
+                    <b>{money(filteredItemTotals.salePrice)}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredItemTotals.purchasePrice)}</b>
+                  </td>
+                  <td
+                    className={
+                      filteredItemTotals.profitAmount < 0 ? 'amber' : 'green'
+                    }
+                  >
+                    <b>{money(filteredItemTotals.profitAmount)}</b>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+          {!filteredItemRows.length && (
+            <div className="empty">
+              No items match this day/filter. Try selecting Today, This Week, or
+              All.
+            </div>
+          )}
+        </div>
+        <div className="mobile-cards-only">
+          {filteredItemRows.map((r) => (
+            <div key={r.id} className="mobile-record-card">
+              <div className="mobile-record-top">
+                <div className="mobile-record-title">
+                  <b>{r.name}</b>
+                  <span>
+                    {r.size} · {r.color} · {r.sku}
+                  </span>
+                </div>
+                <span className="badge">{r.soldQty} sold</span>
+              </div>
+              <div className="mobile-record-sub">
+                <span>Stock {r.stock}</span>
+                <span>Rem {r.remainingStock}</span>
+              </div>
+              <div className="mobile-metric-grid">
+                <div>
+                  <small>MRP</small>
+                  <b>{money(r.mrp)}</b>
+                </div>
+                <div>
+                  <small>Discount</small>
+                  <b className="amber">−{money(r.discount)}</b>
+                </div>
+                <div>
+                  <small>Sale</small>
+                  <b className="green">{money(r.salePrice)}</b>
+                </div>
+                <div>
+                  <small>Purchase</small>
+                  <b>{money(r.purchasePrice)}</b>
+                </div>
+                <div>
+                  <small>Profit</small>
+                  <b className={r.profitAmount < 0 ? 'amber' : 'green'}>
+                    {money(r.profitAmount)}
+                  </b>
+                </div>
+              </div>
+            </div>
+          ))}
+          {filteredItemRows.length > 0 && (
+            <div className="mobile-record-card mobile-total-card">
+              <b>All total ({filteredItemRows.length} items)</b>
+              <div className="mobile-metric-grid">
+                <div>
+                  <small>Sold / Rem</small>
+                  <b>
+                    {filteredItemTotals.soldQty} /{' '}
+                    {filteredItemTotals.remainingStock}
+                  </b>
+                </div>
+                <div>
+                  <small>MRP</small>
+                  <b>{money(filteredItemTotals.mrp)}</b>
+                </div>
+                <div>
+                  <small>Discount</small>
+                  <b className="amber">−{money(filteredItemTotals.discount)}</b>
+                </div>
+                <div>
+                  <small>Sale</small>
+                  <b className="green">{money(filteredItemTotals.salePrice)}</b>
+                </div>
+                <div>
+                  <small>Purchase</small>
+                  <b>{money(filteredItemTotals.purchasePrice)}</b>
+                </div>
+                <div>
+                  <small>Profit</small>
+                  <b
+                    className={
+                      filteredItemTotals.profitAmount < 0 ? 'amber' : 'green'
+                    }
+                  >
+                    {money(filteredItemTotals.profitAmount)}
+                  </b>
+                </div>
+              </div>
+            </div>
+          )}
+          {!filteredItemRows.length && (
+            <div className="empty">
+              No items match this day/filter. Try selecting Today, This Week, or
+              All.
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card section-space">
+        <div className="section-head">
+          <div>
+            <h3>Sales return report · {period}</h3>
+            <p>
+              Items, Stock, {returnColLabel}, Remaining stock, MRP, Discount,
+              Sale price, Purchase price & Profit amount (with totals row).
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() =>
+              csv(
+                filteredReturnRows.map((r) => ({
+                  Item: r.name,
+                  SKU: r.sku,
+                  Details: r.details,
+                  Stock: r.stock,
+                  [returnColLabel]: r.returnQty,
+                  Remaining_Stock: r.remainingStock,
+                  MRP: r.mrp,
+                  Discount: r.discount,
+                  Sale_Price: r.salePrice,
+                  Purchase_Price: r.purchasePrice,
+                  Profit_Amount: r.profitAmount,
+                })),
+                'sales-return-report.csv',
+              )
+            }
+          >
+            <Download size={15} /> Export Return CSV
+          </Button>
+        </div>
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Items</th>
+                <th>Stock</th>
+                <th>{returnColLabel}</th>
+                <th>Remaining stock</th>
+                <th>MRP</th>
+                <th>Discount</th>
+                <th>Sale price</th>
+                <th>Purchase price</th>
+                <th>Profit amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredReturnRows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <b>{r.name}</b>
+                    <small>
+                      {r.size} · {r.color} · {r.sku}
+                      {r.details ? ` · ${r.details}` : ''}
+                    </small>
+                  </td>
+                  <td>{r.stock}</td>
+                  <td>
+                    <span className="badge amber">{r.returnQty}</span>
+                  </td>
+                  <td>{r.remainingStock}</td>
+                  <td>{money(r.mrp)}</td>
+                  <td className="amber">− {money(r.discount)}</td>
+                  <td>
+                    <b>{money(r.salePrice)}</b>
+                  </td>
+                  <td>{money(r.purchasePrice)}</td>
+                  <td>
+                    <b className={r.profitAmount < 0 ? 'amber' : ''}>
+                      {money(r.profitAmount)}
+                    </b>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            {filteredReturnRows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td>
+                    <b>All total ({filteredReturnRows.length} items)</b>
+                  </td>
+                  <td>
+                    <b>{filteredReturnTotals.stock}</b>
+                  </td>
+                  <td>
+                    <b>{filteredReturnTotals.returnQty}</b>
+                  </td>
+                  <td>
+                    <b>{filteredReturnTotals.remainingStock}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredReturnTotals.mrp)}</b>
+                  </td>
+                  <td className="amber">
+                    <b>− {money(filteredReturnTotals.discount)}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredReturnTotals.salePrice)}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredReturnTotals.purchasePrice)}</b>
+                  </td>
+                  <td>
+                    <b>{money(filteredReturnTotals.profitAmount)}</b>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+          {!filteredReturnRows.length && (
+            <div className="empty">No sales returns recorded in {period}.</div>
+          )}
+        </div>
+        <div className="mobile-cards-only">
+          {filteredReturnRows.map((r) => (
+            <div key={r.id} className="mobile-record-card">
+              <div className="mobile-record-top">
+                <div className="mobile-record-title">
+                  <b>{r.name}</b>
+                  <span>
+                    {r.size} · {r.sku}
+                  </span>
+                </div>
+                <span className="badge amber">{r.returnQty} ret</span>
+              </div>
+              {r.details && (
+                <div className="mobile-record-sub">
+                  <span>{r.details}</span>
+                  <span>Rem {r.remainingStock}</span>
+                </div>
+              )}
+              <div className="mobile-metric-grid">
+                <div>
+                  <small>MRP</small>
+                  <b>{money(r.mrp)}</b>
+                </div>
+                <div>
+                  <small>Discount</small>
+                  <b className="amber">−{money(r.discount)}</b>
+                </div>
+                <div>
+                  <small>Sale</small>
+                  <b>{money(r.salePrice)}</b>
+                </div>
+                <div>
+                  <small>Purchase</small>
+                  <b>{money(r.purchasePrice)}</b>
+                </div>
+                <div>
+                  <small>Profit</small>
+                  <b>{money(r.profitAmount)}</b>
+                </div>
+              </div>
+            </div>
+          ))}
+          {!filteredReturnRows.length && (
+            <div className="empty">No sales returns recorded in {period}.</div>
+          )}
+        </div>
+      </section>
+
+      <section className="card section-space">
+        <div className="section-head">
+          <div>
+            <h3>Invoice-wise 3-price report · {period}</h3>
+            <p>
+              MRP, Discount, After-discount amount, Purchase price & Profit
+              amount per invoice.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() =>
+              csv(
+                sales.map((s) => {
+                  const a = saleAmounts(s);
+                  const purchasePrice = invoiceCost(s);
+                  const profitAmount = Math.round(
+                    a.afterDiscount - purchasePrice,
+                  );
+                  return {
+                    Invoice: s.id,
+                    Date: s.date,
+                    Customer: s.customer,
+                    Qty: s.items.reduce((q, l) => q + l.qty, 0),
+                    MRP: a.mrp,
+                    Discount: a.discount,
+                    After_Discount_Sale_Amount: a.afterDiscount,
+                    Purchase_Price: purchasePrice,
+                    Profit_Amount: profitAmount,
+                    Payment: s.payment,
+                  };
+                }),
+                'sales-3price-report.csv',
+              )
+            }
+          >
+            <Download size={15} /> Export Invoice CSV
+          </Button>
+        </div>
+        <div className="three-price-strip">
+          <div>
+            <small>1. TOTAL MRP</small>
+            <strong>{money(invoiceTotals.mrp)}</strong>
+          </div>
+          <div>
+            <small>2. TOTAL DISCOUNT</small>
+            <strong className="amber">− {money(invoiceTotals.discount)}</strong>
+          </div>
+          <div>
+            <small>3. DISCOUNT AFTER SALE AMOUNT</small>
+            <strong className="green">
+              {money(invoiceTotals.afterDiscount)}
+            </strong>
+          </div>
+          <div>
+            <small>4. PROFIT (COST {money(invoiceTotals.purchasePrice)})</small>
+            <strong
+              className={invoiceTotals.profitAmount < 0 ? 'amber' : 'green'}
+            >
+              {money(invoiceTotals.profitAmount)}
+            </strong>
+          </div>
+        </div>
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Invoice</th>
+                <th>Customer & date</th>
+                <th>Qty</th>
+                <th>MRP</th>
+                <th>Discount</th>
+                <th>After Discount Amount</th>
+                <th>Purchase price</th>
+                <th>Profit amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sales.slice(0, 50).map((s) => {
+                const a = saleAmounts(s);
+                const qty = s.items.reduce((q, l) => q + l.qty, 0);
+                const purchasePrice = invoiceCost(s);
+                const profitAmount = Math.round(
+                  a.afterDiscount - purchasePrice,
+                );
+                return (
+                  <tr key={s.id} onClick={() => onSelectSale(s)}>
+                    <td>
+                      <b>{s.id}</b>
+                      <small>
+                        {s.cashier} · {s.payment}
+                      </small>
+                    </td>
+                    <td>
+                      {s.customer}
+                      <small>
+                        {new Date(s.date).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </small>
+                    </td>
+                    <td>{qty}</td>
+                    <td>{money(a.mrp)}</td>
+                    <td className="amber">− {money(a.discount)}</td>
+                    <td>
+                      <b className="green">{money(a.afterDiscount)}</b>
+                    </td>
+                    <td>{money(purchasePrice)}</td>
+                    <td>
+                      <b className={profitAmount < 0 ? 'amber' : 'green'}>
+                        {money(profitAmount)}
+                      </b>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            {sales.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={2}>
+                    <b>Total ({sales.length} invoices)</b>
+                  </td>
+                  <td>
+                    <b>{invoiceTotals.qty}</b>
+                  </td>
+                  <td>
+                    <b>{money(invoiceTotals.mrp)}</b>
+                  </td>
+                  <td className="amber">
+                    <b>− {money(invoiceTotals.discount)}</b>
+                  </td>
+                  <td className="green">
+                    <b>{money(invoiceTotals.afterDiscount)}</b>
+                  </td>
+                  <td>
+                    <b>{money(invoiceTotals.purchasePrice)}</b>
+                  </td>
+                  <td
+                    className={
+                      invoiceTotals.profitAmount < 0 ? 'amber' : 'green'
+                    }
+                  >
+                    <b>{money(invoiceTotals.profitAmount)}</b>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+          {!sales.length && (
+            <div className="empty">No sales recorded in this period.</div>
+          )}
+        </div>
+        <div className="mobile-cards-only">
+          {sales.slice(0, 50).map((s) => {
+            const a = saleAmounts(s);
+            const qty = s.items.reduce((q, l) => q + l.qty, 0);
+            const purchasePrice = invoiceCost(s);
+            const profitAmount = Math.round(a.afterDiscount - purchasePrice);
+            return (
+              <button
+                type="button"
+                key={s.id}
+                className="mobile-record-card"
+                onClick={() => onSelectSale(s)}
+              >
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <b>{s.id}</b>
+                    <span>{s.customer}</span>
+                  </div>
+                  <span className="payment-tag">{s.payment}</span>
+                </div>
+                <div className="mobile-record-sub">
+                  <span>
+                    {new Date(s.date).toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                    })}
+                  </span>
+                  <span>
+                    {qty} pcs · {s.cashier}
+                  </span>
+                </div>
+                <div className="mobile-metric-grid">
+                  <div>
+                    <small>MRP</small>
+                    <b>{money(a.mrp)}</b>
+                  </div>
+                  <div>
+                    <small>Discount</small>
+                    <b className="amber">−{money(a.discount)}</b>
+                  </div>
+                  <div>
+                    <small>After Disc</small>
+                    <b className="green">{money(a.afterDiscount)}</b>
+                  </div>
+                  <div>
+                    <small>Purchase</small>
+                    <b>{money(purchasePrice)}</b>
+                  </div>
+                  <div>
+                    <small>Profit</small>
+                    <b className={profitAmount < 0 ? 'amber' : 'green'}>
+                      {money(profitAmount)}
+                    </b>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+          {!sales.length && (
+            <div className="empty">No sales recorded in this period.</div>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}
+
+export function ProfileSection({
+  db,
+  isStaff,
+  currentStaff,
+  currentOwner,
+  activeShift,
+  nowMs,
+  onReEnrollStaffFace,
+  onResetStaffFace,
+  onSwitchRole,
+  onOpenStaffAttendance,
+  onSignOut,
+}: {
+  db: State;
+  isStaff: boolean;
+  currentStaff?: StaffMember;
+  currentOwner?: OwnerAccount;
+  activeShift: AttendanceSession | null;
+  nowMs: number;
+  onReEnrollStaffFace: (staff: StaffMember) => Promise<void>;
+  onResetStaffFace: (staff: StaffMember) => void;
+  onSwitchRole: () => void;
+  onOpenStaffAttendance: () => void;
+  onSignOut: () => void;
+}) {
+  const [platformBio, setPlatformBio] = useState(false);
+  const [busyId, setBusyId] = useState('');
+  const [confirmResetId, setConfirmResetId] = useState('');
+
+  useEffect(() => {
+    canUsePlatformFaceId().then(setPlatformBio).catch(() => setPlatformBio(false));
+  }, []);
+
+  const displayName = isStaff
+    ? (currentStaff?.name ?? 'Staff')
+    : (currentOwner?.name ?? 'Store Owner');
+  const initials = displayName
+    .split(' ')
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+
+  const activeStaffList = db.staff.filter((s) => s.active);
+  const onShiftCount = activeStaffList.filter((s) =>
+    Boolean(activeAttendanceForStaff(db.attendance, s.id, nowMs)),
+  ).length;
+  const enrolledCount = activeStaffList.filter((s) => s.faceEnrolled).length;
+
+  async function runReEnroll(st: StaffMember) {
+    setConfirmResetId('');
+    setBusyId(st.id);
+    try {
+      await onReEnrollStaffFace(st);
+    } finally {
+      setBusyId('');
+    }
+  }
+
+  return (
+    <section className="profile-section">
+      <div className="card profile-header-card">
+        <div className="profile-id-row">
+          <div className="avatar profile-avatar">{initials || 'UP'}</div>
+          <div className="profile-id-meta">
+            <div className="profile-name-line">
+              <h2>{displayName}</h2>
+              <span className="badge">
+                {isStaff ? 'Staff Mobile POS' : 'Store Owner'}
+              </span>
+            </div>
+            <p className="profile-contact">
+              {isStaff
+                ? `${currentStaff?.code ?? 'STAFF'} · ${currentStaff?.phone ?? ''}`
+                : (currentOwner?.email ?? 'Database Owner Account')}
+            </p>
+            <small className="muted">
+              {db.settings.name} · {db.settings.address}
+            </small>
+          </div>
+        </div>
+      </div>
+
+      {isStaff && currentStaff ? (
+        <div className="card profile-subcard">
+          <div className="profile-card-head">
+            <div className="profile-card-title">
+              <Clock size={15} />
+              <span>5-hour Face ID Shift</span>
+            </div>
+            <span className={`pill ${activeShift ? 'good' : ''}`}>
+              {activeShift
+                ? `On shift · ${formatRemaining(activeShift.expiresAt, nowMs)}`
+                : 'Off shift'}
+            </span>
+          </div>
+          <div className="profile-metrics">
+            <div>
+              <small>Check-in</small>
+              <b>
+                {activeShift
+                  ? new Date(activeShift.checkIn).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '—'}
+              </b>
+            </div>
+            <div>
+              <small>5h Expiry</small>
+              <b>
+                {activeShift
+                  ? new Date(activeShift.expiresAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '—'}
+              </b>
+            </div>
+            <div>
+              <small>Worked</small>
+              <b>
+                {activeShift
+                  ? formatWorked(workedMinutes(activeShift, nowMs))
+                  : '0m'}
+              </b>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="card profile-subcard">
+          <div className="profile-card-head">
+            <div className="profile-card-title">
+              <Users size={15} />
+              <span>Store & Team Overview</span>
+            </div>
+            <Button
+              variant="outline"
+              onClick={onOpenStaffAttendance}
+            >
+              <UserCheck size={14} /> Attendance
+            </Button>
+          </div>
+          <div className="profile-metrics">
+            <div>
+              <small>Active Staff</small>
+              <b>{activeStaffList.length}</b>
+            </div>
+            <div>
+              <small>On Shift Now</small>
+              <b className="green">{onShiftCount}</b>
+            </div>
+            <div>
+              <small>Face ID Ready</small>
+              <b>
+                {enrolledCount}/{activeStaffList.length}
+              </b>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="card profile-subcard profile-security-card">
+        <div className="profile-card-head">
+          <div className="profile-card-title">
+            <ShieldCheck size={15} />
+            <span>Face ID & Security</span>
+          </div>
+          {isStaff && currentStaff ? (
+            <span className={`pill ${currentStaff.faceEnrolled ? 'good' : 'warn'}`}>
+              {currentStaff.faceEnrolled
+                ? currentStaff.enrolledMode === 'webauthn'
+                  ? 'Device Face ID'
+                  : 'Face ID Active'
+                : 'Reset / Not enrolled'}
+            </span>
+          ) : (
+            <span className="biometric-pill">
+              {platformBio ? 'Device Face ID Ready' : 'Preview Face ID'}
+            </span>
+          )}
+        </div>
+
+        {isStaff && currentStaff ? (
+          <>
+            <p className="profile-hint">
+              Biometric 5h shift login · reset anytime to register a new Face ID.
+            </p>
+            {busyId === currentStaff.id && (
+              <div className="face-card compact scanning">
+                <div className="face-icon-ring scanning">
+                  <ScanFace size={24} />
+                  <span className="face-scan-line" />
+                </div>
+                <small>Registering updated Face ID…</small>
+              </div>
+            )}
+            {confirmResetId === currentStaff.id && (
+              <div className="profile-confirm-box">
+                <small>
+                  Reset saved Face ID for <b>{currentStaff.name}</b>? You will
+                  need to re-enroll Face ID before your next biometric login.
+                </small>
+                <div className="profile-confirm-actions">
+                  <Button
+                    variant="outline"
+                    onClick={() => setConfirmResetId('')}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      onResetStaffFace(currentStaff);
+                      setConfirmResetId('');
+                    }}
+                  >
+                    Confirm Reset
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div className="profile-action-row">
+              <Button
+                variant="outline"
+                disabled={busyId === currentStaff.id}
+                onClick={() => runReEnroll(currentStaff)}
+              >
+                <ScanFace size={15} />{' '}
+                {currentStaff.faceEnrolled
+                  ? 'Update Face ID'
+                  : 'Enroll Face ID'}
+              </Button>
+              <Button
+                variant="outline"
+                className="danger-outline"
+                disabled={
+                  !currentStaff.faceEnrolled || busyId === currentStaff.id
+                }
+                onClick={() => setConfirmResetId(currentStaff.id)}
+              >
+                <RotateCcw size={15} /> Reset Face ID
+              </Button>
+            </div>
+          </>
+        ) : (
+          <div className="profile-staff-list">
+            <p className="profile-hint">
+              Reset a staff member&apos;s Face ID if switching devices or re-enrolling.
+            </p>
+            {activeStaffList.map((st) => (
+              <div key={st.id} className="profile-staff-row">
+                <div className="profile-staff-info">
+                  <b>{st.name}</b>
+                  <small>
+                    {st.code} ·{' '}
+                    {st.faceEnrolled
+                      ? st.enrolledMode === 'webauthn'
+                        ? 'Device Face ID'
+                        : 'Face ID Enrolled'
+                      : 'Not enrolled'}
+                  </small>
+                </div>
+                <div className="profile-staff-btns">
+                  {confirmResetId === st.id ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        onClick={() => setConfirmResetId('')}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        onClick={() => {
+                          onResetStaffFace(st);
+                          setConfirmResetId('');
+                        }}
+                      >
+                        Confirm
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        variant="outline"
+                        disabled={busyId === st.id}
+                        onClick={() => runReEnroll(st)}
+                      >
+                        <RefreshCw size={13} />{' '}
+                        {st.faceEnrolled ? 'Update' : 'Enroll'}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="danger-outline"
+                        disabled={!st.faceEnrolled || busyId === st.id}
+                        onClick={() => setConfirmResetId(st.id)}
+                      >
+                        <RotateCcw size={13} /> Reset
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="card profile-subcard">
+        <div className="profile-card-head">
+          <div className="profile-card-title">
+            <CheckCircle2 size={15} />
+            <span>Workspace & Session</span>
+          </div>
+        </div>
+        <div className="profile-action-row">
+          <Button variant="outline" onClick={onSwitchRole}>
+            {isStaff ? 'Switch to Owner view' : 'Switch to Staff App'}
+          </Button>
+          <Button
+            variant="outline"
+            className="danger-outline"
+            onClick={onSignOut}
+          >
+            <LogOut size={15} /> Sign out
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export const STAFF_HIDDEN_PAGES = new Set([
+  'Products',
+  'Inventory',
+  'QR Labels',
+  'Suppliers',
+  'Purchase Entries',
+  'Expenses',
+  'Reports',
+  'Settings',
+]);
+
+export const FACE_EXPIRY_HOURS = FACE_ID_EXPIRY_MS / 3600000;
+export { Camera };

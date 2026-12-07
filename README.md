@@ -1,4 +1,4 @@
-# URBAN POS
+# KYNTRIX POS
 
 A local-first men's fashion billing and inventory frontend built with React, TypeScript, Tailwind CSS, Radix/shadcn-style UI primitives, Lucide, Recharts, ZXing, QRCode, and jsPDF.
 

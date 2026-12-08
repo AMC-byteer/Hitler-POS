@@ -1130,6 +1130,24 @@ function App() {
   }
 
   function saleTable(list: Sale[]) {
+    const saleTotals = list.reduce(
+      (acc, s) => {
+        const a = saleAmounts(s);
+        acc.purchasePrice += a.purchasePrice;
+        acc.mrp += a.mrp;
+        acc.discount += a.discount;
+        acc.afterDiscount += a.afterDiscount;
+        acc.profitAmount += a.profitAmount;
+        return acc;
+      },
+      {
+        purchasePrice: 0,
+        mrp: 0,
+        discount: 0,
+        afterDiscount: 0,
+        profitAmount: 0,
+      },
+    );
     return (
       <>
         <div className="table-wrap desktop-table-only">
@@ -1215,6 +1233,40 @@ function App() {
                 );
               })}
             </tbody>
+            {list.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={4}>
+                    <b>
+                      All total ({list.length}{' '}
+                      {list.length === 1 ? 'invoice' : 'invoices'})
+                    </b>
+                  </td>
+                  <td>
+                    <b>{money(saleTotals.purchasePrice)}</b>
+                  </td>
+                  <td>
+                    <b>{money(saleTotals.mrp)}</b>
+                  </td>
+                  <td className="amber">
+                    <b>− {money(saleTotals.discount)}</b>
+                  </td>
+                  <td>
+                    <b className="green">{money(saleTotals.afterDiscount)}</b>
+                  </td>
+                  <td>
+                    <b
+                      className={
+                        saleTotals.profitAmount < 0 ? 'amber' : 'green'
+                      }
+                    >
+                      {money(saleTotals.profitAmount)}
+                    </b>
+                  </td>
+                  <td colSpan={3} />
+                </tr>
+              </tfoot>
+            )}
           </table>
           {!list.length && (
             <div className="empty">No transactions in this period.</div>
@@ -1294,6 +1346,43 @@ function App() {
               </button>
             );
           })}
+          {list.length > 0 && (
+            <div className="mobile-record-card" style={{ background: 'var(--soft)' }}>
+              <div className="mobile-record-top">
+                <div className="mobile-record-title">
+                  <b>
+                    All total ({list.length}{' '}
+                    {list.length === 1 ? 'invoice' : 'invoices'})
+                  </b>
+                  <span>Filtered summary</span>
+                </div>
+              </div>
+              <div className="mobile-metric-grid">
+                <div>
+                  <small>Purchase</small>
+                  <b>{money(saleTotals.purchasePrice)}</b>
+                </div>
+                <div>
+                  <small>MRP</small>
+                  <b>{money(saleTotals.mrp)}</b>
+                </div>
+                <div>
+                  <small>Discount</small>
+                  <b className="amber">−{money(saleTotals.discount)}</b>
+                </div>
+                <div>
+                  <small>After Disc</small>
+                  <b className="green">{money(saleTotals.afterDiscount)}</b>
+                </div>
+                <div>
+                  <small>Profit</small>
+                  <b className={saleTotals.profitAmount < 0 ? 'amber' : 'green'}>
+                    {money(saleTotals.profitAmount)}
+                  </b>
+                </div>
+              </div>
+            </div>
+          )}
           {!list.length && (
             <div className="empty">No transactions in this period.</div>
           )}
@@ -1672,6 +1761,7 @@ function App() {
 
   const ownerVisibleModules = nav;
   const staffMoreModules = [
+    ['Inventory', Boxes],
     ['Sales History', Receipt],
     ['Returns & Exchanges', RotateCcw],
     ['Customers', Users],
@@ -2411,7 +2501,7 @@ function App() {
                 </div>
               )}
 
-              {(page === 'Products' || page === 'Inventory') && !isStaff && (
+              {(page === 'Inventory' || (page === 'Products' && !isStaff)) && (
                 <>
                   <div className="kpi-grid">
                     {kpi(
@@ -2439,13 +2529,15 @@ function App() {
                         db.products.reduce((a, p) => a + p.stock * p.price, 0),
                       ),
                       Wallet,
-                      'Cost ' +
-                        money(
-                          db.products.reduce(
-                            (a, p) => a + p.stock * p.cost,
-                            0,
-                          ),
-                        ),
+                      isStaff
+                        ? 'MRP retail value'
+                        : 'Cost ' +
+                            money(
+                              db.products.reduce(
+                                (a, p) => a + p.stock * p.cost,
+                                0,
+                              ),
+                            ),
                     )}
                   </div>
                   <div className="toolbar card">
@@ -2532,15 +2624,18 @@ function App() {
                         </select>
                       </>
                     )}
-                    <Button
-                      variant="outline"
-                      onClick={() => csv(filtered, 'inventory.csv')}
-                    >
-                      <Download size={16} /> Export
-                    </Button>
+                    {!isStaff && (
+                      <Button
+                        variant="outline"
+                        onClick={() => csv(filtered, 'inventory.csv')}
+                      >
+                        <Download size={16} /> Export
+                      </Button>
+                    )}
                   </div>
                   <ProductGroupTables
                     mode={page === 'Inventory' ? 'Inventory' : 'Products'}
+                    readOnly={isStaff}
                     groups={groupProductsByName(filtered)}
                     selectedKey={selectedGroupKey}
                     onSelectKey={setSelectedGroupKey}
@@ -2703,7 +2798,17 @@ function App() {
                 </>
               )}
 
-              {page === 'Sales History' && (
+              {page === 'Sales History' && (() => {
+                const filteredSales = sales.filter(
+                  (s) =>
+                    (s.id + ' ' + s.customer + ' ' + s.payment)
+                      .toLowerCase()
+                      .includes(search.toLowerCase()) &&
+                    (payFilter === 'All payments' ||
+                      s.payment === payFilter ||
+                      (payFilter === 'Split' && s.payment.startsWith('Split'))),
+                );
+                return (
                 <section className="card">
                   <div className="toolbar">
                     <div className="search-box">
@@ -2720,17 +2825,24 @@ function App() {
                       value={payFilter}
                       onChange={(e) => setPayFilter(e.target.value)}
                     >
-                      {['All payments', 'UPI', 'Cash', 'Card', 'Credit'].map(
-                        (x) => (
-                          <option key={x}>{x}</option>
-                        ),
-                      )}
+                      {[
+                        'All payments',
+                        'UPI',
+                        'Cash',
+                        'Card',
+                        'Credit',
+                        'Split',
+                        'Exchange',
+                      ].map((x) => (
+                        <option key={x}>{x}</option>
+                      ))}
                     </select>
                     <Button
                       variant="outline"
+                      disabled={!filteredSales.length}
                       onClick={() =>
                         csv(
-                          sales.map((s, idx) => {
+                          filteredSales.map((s, idx) => {
                             const a = saleAmounts(s);
                             return {
                               Sl_No: idx + 1,
@@ -2752,18 +2864,10 @@ function App() {
                       <Download size={16} /> Export
                     </Button>
                   </div>
-                  {saleTable(
-                    sales.filter(
-                      (s) =>
-                        (s.id + s.customer)
-                          .toLowerCase()
-                          .includes(search.toLowerCase()) &&
-                        (payFilter === 'All payments' ||
-                          s.payment === payFilter),
-                    ),
-                  )}
+                  {saleTable(filteredSales)}
                 </section>
-              )}
+                );
+              })()}
 
               {page === 'Customers' && (
                 <CustomersTableView
@@ -3819,7 +3923,7 @@ function App() {
                       onClick={() => setPage(n)}
                     >
                       <Icon size={23} />
-                      <span>{n}</span>
+                      <span>{n === 'Inventory' ? 'Stock' : n}</span>
                       <ChevronRight size={18} />
                     </button>
                   ))}

@@ -963,6 +963,10 @@ export function StaffMobileHome({
           <ShoppingBag size={22} />
           <span>New Billing</span>
         </button>
+        <button className="card" onClick={() => onNavigate('Inventory')}>
+          <Boxes size={22} />
+          <span>Stock</span>
+        </button>
         <button className="card" onClick={() => onNavigate('Sales History')}>
           <Receipt size={22} />
           <span>Invoices</span>
@@ -2696,6 +2700,7 @@ export function ProfileSection({
 
 export function ProductGroupTables({
   mode,
+  readOnly = false,
   groups,
   selectedKey,
   onSelectKey,
@@ -2706,6 +2711,7 @@ export function ProductGroupTables({
   onDelete,
 }: {
   mode: 'Products' | 'Inventory';
+  readOnly?: boolean;
   groups: ProductGroup[];
   selectedKey: string;
   onSelectKey: (key: string) => void;
@@ -2727,7 +2733,7 @@ export function ProductGroupTables({
               <th>Sl No</th>
               <th>Product Name</th>
               <th>Category</th>
-              <th>Purchase price</th>
+              {!readOnly && <th>Purchase price</th>}
               <th>MRP</th>
               <th>Max Disc</th>
               <th>Sizes & Qty</th>
@@ -2756,7 +2762,7 @@ export function ProductGroupTables({
                       </small>
                     </td>
                     <td>{g.category}</td>
-                    <td>{formatRange(g.minCost, g.maxCost)}</td>
+                    {!readOnly && <td>{formatRange(g.minCost, g.maxCost)}</td>}
                     <td>{formatRange(g.minMrp, g.maxMrp)}</td>
                     <td>{g.maxDiscountLabel}</td>
                     <td>
@@ -2797,7 +2803,7 @@ export function ProductGroupTables({
                   </tr>
                   {isSelected && (
                     <tr className="expanded-size-row">
-                      <td colSpan={9}>
+                      <td colSpan={readOnly ? 8 : 9}>
                         <div className="size-subpanel">
                           <div className="size-subpanel-head">
                             <div>
@@ -2810,12 +2816,14 @@ export function ProductGroupTables({
                                 Total stock: <b>{g.totalStock} pcs</b>
                               </small>
                             </div>
-                            <Button
-                              variant="outline"
-                              onClick={() => onAddSize(g.variants[0])}
-                            >
-                              <Plus size={14} /> Add size
-                            </Button>
+                            {!readOnly && (
+                              <Button
+                                variant="outline"
+                                onClick={() => onAddSize(g.variants[0])}
+                              >
+                                <Plus size={14} /> Add size
+                              </Button>
+                            )}
                           </div>
                           <table className="size-subtable">
                             <thead>
@@ -2824,12 +2832,12 @@ export function ProductGroupTables({
                                 <th>Size</th>
                                 <th>Colour</th>
                                 <th>SKU</th>
-                                <th>Purchase (₹)</th>
+                                {!readOnly && <th>Purchase (₹)</th>}
                                 <th>MRP (₹)</th>
                                 <th>Max Disc (₹)</th>
                                 <th>Quantity</th>
                                 <th>Status</th>
-                                <th>Actions</th>
+                                {!readOnly && <th>Actions</th>}
                               </tr>
                             </thead>
                             <tbody>
@@ -2845,7 +2853,7 @@ export function ProductGroupTables({
                                   </td>
                                   <td>{v.color || '—'}</td>
                                   <td className="muted">{v.sku}</td>
-                                  <td>{money(v.cost)}</td>
+                                  {!readOnly && <td>{money(v.cost)}</td>}
                                   <td>{money(Math.max(v.mrp || v.price, v.price))}</td>
                                   <td>
                                     {v.maxDiscount !== undefined
@@ -2870,57 +2878,59 @@ export function ProductGroupTables({
                                           : 'In stock'}
                                     </span>
                                   </td>
-                                  <td>
-                                    <div className="size-row-actions">
-                                      {mode === 'Inventory' ? (
-                                        <Button
-                                          variant="outline"
-                                          onClick={() => onAdjustStock(v)}
-                                        >
-                                          <Plus size={14} /> Adjust stock
-                                        </Button>
-                                      ) : (
-                                        <>
+                                  {!readOnly && (
+                                    <td>
+                                      <div className="size-row-actions">
+                                        {mode === 'Inventory' ? (
                                           <Button
                                             variant="outline"
-                                            onClick={() => onEdit(v)}
+                                            onClick={() => onAdjustStock(v)}
                                           >
-                                            Edit
+                                            <Plus size={14} /> Adjust stock
                                           </Button>
-                                          <button
-                                            className="icon-btn"
-                                            aria-label={`Duplicate ${v.name} ${v.size}`}
-                                            title="Duplicate size"
-                                            onClick={() => onDuplicate(v)}
-                                          >
-                                            <ClipboardList size={15} />
-                                          </button>
-                                          <button
-                                            className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
-                                            aria-label={
-                                              v.stock > 0
-                                                ? `Cannot delete while stock is ${v.stock}`
-                                                : `Delete ${v.name} ${v.size}`
-                                            }
-                                            title={
-                                              v.stock > 0
-                                                ? `Stock must be 0 to delete (current: ${v.stock})`
-                                                : `Delete ${v.name} ${v.size}`
-                                            }
-                                            onClick={() => onDelete(v)}
-                                          >
-                                            <Trash2 size={15} />
-                                          </button>
-                                        </>
-                                      )}
-                                    </div>
-                                  </td>
+                                        ) : (
+                                          <>
+                                            <Button
+                                              variant="outline"
+                                              onClick={() => onEdit(v)}
+                                            >
+                                              Edit
+                                            </Button>
+                                            <button
+                                              className="icon-btn"
+                                              aria-label={`Duplicate ${v.name} ${v.size}`}
+                                              title="Duplicate size"
+                                              onClick={() => onDuplicate(v)}
+                                            >
+                                              <ClipboardList size={15} />
+                                            </button>
+                                            <button
+                                              className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
+                                              aria-label={
+                                                v.stock > 0
+                                                  ? `Cannot delete while stock is ${v.stock}`
+                                                  : `Delete ${v.name} ${v.size}`
+                                              }
+                                              title={
+                                                v.stock > 0
+                                                  ? `Stock must be 0 to delete (current: ${v.stock})`
+                                                  : `Delete ${v.name} ${v.size}`
+                                              }
+                                              onClick={() => onDelete(v)}
+                                            >
+                                              <Trash2 size={15} />
+                                            </button>
+                                          </>
+                                        )}
+                                      </div>
+                                    </td>
+                                  )}
                                 </tr>
                               ))}
                             </tbody>
                             <tfoot>
                               <tr>
-                                <td colSpan={7}>
+                                <td colSpan={readOnly ? 6 : 7}>
                                   <b>
                                     All Sizes Total ({g.variants.length}{' '}
                                     {g.variants.length === 1 ? 'size' : 'sizes'})
@@ -2929,7 +2939,7 @@ export function ProductGroupTables({
                                 <td>
                                   <b>{g.totalStock}</b>
                                 </td>
-                                <td colSpan={2} />
+                                <td colSpan={readOnly ? 1 : 2} />
                               </tr>
                             </tfoot>
                           </table>
@@ -2985,7 +2995,9 @@ export function ProductGroupTables({
                   ))}
                 </div>
                 <div className="mobile-record-sub">
-                  <span>Purchase {formatRange(g.minCost, g.maxCost)}</span>
+                  {!readOnly && (
+                    <span>Purchase {formatRange(g.minCost, g.maxCost)}</span>
+                  )}
                   <span>MRP {formatRange(g.minMrp, g.maxMrp)}</span>
                 </div>
               </button>
@@ -2993,12 +3005,14 @@ export function ProductGroupTables({
                 <div className="mobile-size-breakdown">
                   <div className="mobile-size-head">
                     <b>Sizes & Quantities</b>
-                    <Button
-                      variant="outline"
-                      onClick={() => onAddSize(g.variants[0])}
-                    >
-                      <Plus size={13} /> Add size
-                    </Button>
+                    {!readOnly && (
+                      <Button
+                        variant="outline"
+                        onClick={() => onAddSize(g.variants[0])}
+                      >
+                        <Plus size={13} /> Add size
+                      </Button>
+                    )}
                   </div>
                   {g.variants.map((v) => (
                     <div key={v.id} className="mobile-size-row">
@@ -3008,7 +3022,8 @@ export function ProductGroupTables({
                           {v.color ? <b>{v.color}</b> : null}
                         </div>
                         <small>
-                          {v.sku} · Cost {money(v.cost)} · MRP{' '}
+                          {v.sku}
+                          {!readOnly ? ` · Cost ${money(v.cost)}` : ''} · MRP{' '}
                           {money(Math.max(v.mrp || v.price, v.price))}
                         </small>
                       </div>
@@ -3017,32 +3032,34 @@ export function ProductGroupTables({
                       >
                         {v.stock}
                       </span>
-                      <div className="size-row-actions">
-                        {mode === 'Inventory' ? (
-                          <Button
-                            variant="outline"
-                            onClick={() => onAdjustStock(v)}
-                          >
-                            <Plus size={13} /> Stock
-                          </Button>
-                        ) : (
-                          <>
+                      {!readOnly && (
+                        <div className="size-row-actions">
+                          {mode === 'Inventory' ? (
                             <Button
                               variant="outline"
-                              onClick={() => onEdit(v)}
+                              onClick={() => onAdjustStock(v)}
                             >
-                              Edit
+                              <Plus size={13} /> Stock
                             </Button>
-                            <button
-                              className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
-                              aria-label={`Delete ${v.name} ${v.size}`}
-                              onClick={() => onDelete(v)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </>
-                        )}
-                      </div>
+                          ) : (
+                            <>
+                              <Button
+                                variant="outline"
+                                onClick={() => onEdit(v)}
+                              >
+                                Edit
+                              </Button>
+                              <button
+                                className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
+                                aria-label={`Delete ${v.name} ${v.size}`}
+                                onClick={() => onDelete(v)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -5931,7 +5948,6 @@ export function CustomersTableView({
 
 export const STAFF_HIDDEN_PAGES = new Set([
   'Products',
-  'Inventory',
   'Product Verified',
   'QR Labels',
   'Suppliers',

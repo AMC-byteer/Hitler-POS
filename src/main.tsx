@@ -2318,10 +2318,10 @@ function App() {
                 <>
                   <div className="kpi-grid">
                     {kpi(
-                      'Product variants',
-                      String(db.products.length),
+                      'Product count',
+                      String(groupProductsByName(db.products).length),
                       Package,
-                      'Unique SKUs',
+                      'Unique products',
                     )}
                     {kpi(
                       'Available stock',

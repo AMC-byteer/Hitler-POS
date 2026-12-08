@@ -34,3 +34,7 @@ The newest APK is `output/android/Hitler-Mens-Wear-POS-v1.0.2.apk` (versionCode 
 Use **Add product to purchase list** to collect products and their size-wise quantities. Each product retains its own purchase price and tax. Edit or remove products in the list, then choose **Save all products & prepare ... QR labels** once at the end. The currently entered product is also included in the final save. Stock changes only on that save. The print preview combines all purchased products and uses one label per new piece. Shared purchase date, supplier and paid/unpaid status apply to all lines.
 
 Newest package: `output/android/Hitler-Mens-Wear-POS-v1.0.3.apk`, versionCode 4. Install over the existing app using the same signing identity. Source tests and isolated browser workflow checks cover multiple products, independent costs/taxes, editing, removal, combined labels and stock updates. Physical printing remains a device check.
+
+## Version 1.0.4 - live purchase stock total
+
+The purchase size table now shows **Stock**, **New Quantity**, and **Current Stock** (Stock + New Quantity) before Line Total. For example, 6 + 10 shows 16, updating as quantities change. This is a preview; inventory is still updated only on the final purchase save. Newest package: `output/android/Hitler-Mens-Wear-POS-v1.0.4.apk`, versionCode 5, signed with the existing key.

@@ -584,8 +584,9 @@ export function RecordForm({
                           <tr>
                             <th>Size</th>
                             <th>SKU</th>
+                            <th>Stock</th>
+                            <th>New Quantity</th>
                             <th>Current Stock</th>
-                            <th>Purchase Qty</th>
                             <th>Line Total</th>
                           </tr>
                         </thead>
@@ -627,7 +628,7 @@ export function RecordForm({
                                     type="number"
                                     min="0"
                                     step="1"
-                                    aria-label={`Purchase quantity for size ${v.size || 'Std'}`}
+                                    aria-label={`New quantity for size ${v.size || 'Std'}`}
                                     value={q === 0 ? '' : q}
                                     placeholder="0"
                                     onChange={(e) => {
@@ -642,6 +643,10 @@ export function RecordForm({
                                       setPurchaseError('');
                                     }}
                                   />
+                                </td>
+                                <td className="purchase-result-stock" aria-label={`Current stock for size ${v.size || 'Std'}: ${v.stock + q}`}>
+                                  <strong>{v.stock + q}</strong>
+                                  <small>{v.stock} + {q} = {v.stock + q}</small>
                                 </td>
                                 <td>
                                   <strong>{money(lineAmt)}</strong>

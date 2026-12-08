@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Clock,
   Download,
+  Eye,
   LogOut,
   Plus,
   Receipt,
@@ -3805,23 +3806,237 @@ export type ProductVerifySignOff = {
   missingQtyTotal: number;
 };
 
+type MonthlyProductSignOff = {
+  monthKey: string;
+  productId: string;
+  completedAt: string;
+  completedBy: string;
+  daysVerified: number;
+  totalDays: number;
+  totalSold: number;
+  closingStock: number;
+};
+
 type VerificationPersist = {
   entriesByDate: Record<string, Record<string, ProductVerifyEntry>>;
   signOffsByDate: Record<string, ProductVerifySignOff>;
+  monthlySignOffs?: Record<string, MonthlyProductSignOff>;
 };
 
 function readVerificationPersist(storageKey: string): VerificationPersist {
   try {
     const raw = localStorage.getItem(storageKey);
-    if (!raw) return { entriesByDate: {}, signOffsByDate: {} };
+    if (!raw)
+      return { entriesByDate: {}, signOffsByDate: {}, monthlySignOffs: {} };
     const parsed = JSON.parse(raw);
     return {
       entriesByDate: parsed?.entriesByDate ?? {},
       signOffsByDate: parsed?.signOffsByDate ?? {},
+      monthlySignOffs: parsed?.monthlySignOffs ?? {},
     };
   } catch {
-    return { entriesByDate: {}, signOffsByDate: {} };
+    return { entriesByDate: {}, signOffsByDate: {}, monthlySignOffs: {} };
   }
+}
+
+type MonthlyLedgerRow = {
+  dateKey: string;
+  opening: number;
+  purchased: number;
+  sold: number;
+  returned: number;
+  remaining: number;
+  physicalCount?: number;
+  diff?: number;
+  isVerified: boolean;
+  isMissing: boolean;
+};
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+type LedgerDuration =
+  | 'This Month'
+  | 'Last 7 Days'
+  | 'Last 15 Days'
+  | 'Last 30 Days'
+  | 'Last Month'
+  | 'Today'
+  | 'Yesterday'
+  | 'This Year'
+  | 'Pick Month'
+  | 'Custom';
+
+function resolveLedgerRange(
+  duration: LedgerDuration,
+  pickMonth: string,
+  customFrom: string,
+  customTo: string,
+  todayKey: string,
+): { fromKey: string; toKey: string; label: string } {
+  const currentMonth = todayKey.slice(0, 7);
+  const [y, m] = todayKey.split('-').map(Number);
+
+  if (duration === 'Today') {
+    return { fromKey: todayKey, toKey: todayKey, label: `Today (${formatPurchaseDateLabel(todayKey)})` };
+  }
+  if (duration === 'Yesterday') {
+    const yKey = shiftDateKey(todayKey, -1);
+    return { fromKey: yKey, toKey: yKey, label: `Yesterday (${formatPurchaseDateLabel(yKey)})` };
+  }
+  if (duration === 'Last 7 Days') {
+    const fromKey = shiftDateKey(todayKey, -6);
+    return { fromKey, toKey: todayKey, label: 'Last 7 Days' };
+  }
+  if (duration === 'Last 15 Days') {
+    const fromKey = shiftDateKey(todayKey, -14);
+    return { fromKey, toKey: todayKey, label: 'Last 15 Days' };
+  }
+  if (duration === 'Last 30 Days') {
+    const fromKey = shiftDateKey(todayKey, -29);
+    return { fromKey, toKey: todayKey, label: 'Last 30 Days' };
+  }
+  if (duration === 'Last Month') {
+    const prevEnd = new Date(y, (m || 1) - 1, 0);
+    const prevY = prevEnd.getFullYear();
+    const prevM = String(prevEnd.getMonth() + 1).padStart(2, '0');
+    const lastD = String(prevEnd.getDate()).padStart(2, '0');
+    return {
+      fromKey: `${prevY}-${prevM}-01`,
+      toKey: `${prevY}-${prevM}-${lastD}`,
+      label: `Last Month (${prevY}-${prevM})`,
+    };
+  }
+  if (duration === 'This Year') {
+    return {
+      fromKey: `${todayKey.slice(0, 4)}-01-01`,
+      toKey: todayKey,
+      label: `Year ${todayKey.slice(0, 4)}`,
+    };
+  }
+  if (duration === 'Pick Month') {
+    const mk = /^\d{4}-\d{2}$/.test(pickMonth) ? pickMonth : currentMonth;
+    const [my, mm] = mk.split('-').map(Number);
+    const totalDays = new Date(my, mm, 0).getDate();
+    const maxDay =
+      mk === currentMonth
+        ? Math.min(totalDays, Number(todayKey.slice(8, 10)) || totalDays)
+        : totalDays;
+    return {
+      fromKey: `${mk}-01`,
+      toKey: `${mk}-${String(maxDay).padStart(2, '0')}`,
+      label: mk,
+    };
+  }
+  if (duration === 'Custom') {
+    const a = customFrom || `${currentMonth}-01`;
+    const b = customTo || todayKey;
+    const fromKey = a <= b ? a : b;
+    const toKey = a <= b ? b : a;
+    return {
+      fromKey,
+      toKey,
+      label: `${formatPurchaseDateLabel(fromKey)} – ${formatPurchaseDateLabel(toKey)}`,
+    };
+  }
+  // 'This Month'
+  return {
+    fromKey: `${currentMonth}-01`,
+    toKey: todayKey,
+    label: `This Month (${currentMonth})`,
+  };
+}
+
+function buildRangeProductLedger(
+  product: Product,
+  fromDateKey: string,
+  toDateKey: string,
+  sales: Sale[],
+  purchases: PurchaseRecord[],
+  returns: State['returns'],
+  entriesByDate: Record<string, Record<string, ProductVerifyEntry>>,
+): MonthlyLedgerRow[] {
+  if (!fromDateKey || !toDateKey || fromDateKey > toDateKey) return [];
+
+  const soldByDate = new Map<string, number>();
+  let soldAfterEnd = 0;
+  for (const s of sales) {
+    const sKey = purchaseDateKey(s.date);
+    for (const l of s.items) {
+      if (l.product.id !== product.id) continue;
+      if (sKey > toDateKey) soldAfterEnd += l.qty;
+      else if (sKey >= fromDateKey && sKey <= toDateKey) {
+        soldByDate.set(sKey, (soldByDate.get(sKey) ?? 0) + l.qty);
+      }
+    }
+  }
+
+  const returnedByDate = new Map<string, number>();
+  let returnedAfterEnd = 0;
+  for (const r of returns) {
+    if (r.productId !== product.id || r.sellable === false) continue;
+    const rKey = purchaseDateKey(r.date);
+    const qty = Number(r.qty) || 0;
+    if (rKey > toDateKey) returnedAfterEnd += qty;
+    else if (rKey >= fromDateKey && rKey <= toDateKey) {
+      returnedByDate.set(rKey, (returnedByDate.get(rKey) ?? 0) + qty);
+    }
+  }
+
+  const purchasedByDate = new Map<string, number>();
+  let purchasedAfterEnd = 0;
+  for (const pur of purchases) {
+    if (pur.productId !== product.id) continue;
+    const pKey = purchaseDateKey(pur.date);
+    const qty = Number(pur.quantity) || 0;
+    if (pKey > toDateKey) purchasedAfterEnd += qty;
+    else if (pKey >= fromDateKey && pKey <= toDateKey) {
+      purchasedByDate.set(pKey, (purchasedByDate.get(pKey) ?? 0) + qty);
+    }
+  }
+
+  // Enumerate calendar dates from toDateKey down to fromDateKey (capped at 366 days)
+  let runningClosing = Math.max(
+    0,
+    product.stock + soldAfterEnd - returnedAfterEnd - purchasedAfterEnd,
+  );
+  const reverseRows: MonthlyLedgerRow[] = [];
+  let cursor = toDateKey;
+  for (let guard = 0; guard < 366 && cursor >= fromDateKey; guard++) {
+    const sold = soldByDate.get(cursor) ?? 0;
+    const purchased = purchasedByDate.get(cursor) ?? 0;
+    const returned = returnedByDate.get(cursor) ?? 0;
+    const remaining = Math.max(0, runningClosing);
+    const opening = Math.max(0, remaining - purchased - returned + sold);
+
+    const saved = entriesByDate[cursor]?.[product.id];
+    const hasCount =
+      saved?.physicalCount !== undefined && Number.isFinite(saved.physicalCount);
+    const physicalCount = hasCount ? Number(saved!.physicalCount) : undefined;
+    const diff = physicalCount !== undefined ? physicalCount - remaining : undefined;
+    const isVerified = Boolean(saved?.verified);
+    const isMissing = diff !== undefined && diff < 0;
+
+    reverseRows.push({
+      dateKey: cursor,
+      opening,
+      purchased,
+      sold,
+      returned,
+      remaining,
+      physicalCount,
+      diff,
+      isVerified,
+      isMissing,
+    });
+    runningClosing = opening;
+    cursor = shiftDateKey(cursor, -1);
+  }
+
+  return reverseRows.reverse();
 }
 
 export function ProductVerifiedView({
@@ -3852,6 +4067,22 @@ export function ProductVerifiedView({
   const [rowFilter, setRowFilter] = useState<
     'all' | 'sold' | 'pending' | 'verified' | 'missing'
   >('all');
+  const [viewProductId, setViewProductId] = useState<string | null>(null);
+  const [viewDuration, setViewDuration] = useState<LedgerDuration>('This Month');
+  const [viewMonth, setViewMonth] = useState(() => todayKey.slice(0, 7));
+  const [customRangeFrom, setCustomRangeFrom] = useState(
+    () => `${todayKey.slice(0, 7)}-01`,
+  );
+  const [customRangeTo, setCustomRangeTo] = useState(() => todayKey);
+  const [monthOnlyActive, setMonthOnlyActive] = useState(false);
+
+  const activeLedgerRange = resolveLedgerRange(
+    viewDuration,
+    viewMonth,
+    customRangeFrom,
+    customRangeTo,
+    todayKey,
+  );
 
   useEffect(() => {
     setStore(readVerificationPersist(storageKey));
@@ -4002,24 +4233,92 @@ export function ProductVerifiedView({
     productId: string,
     patch: Partial<ProductVerifyEntry>,
   ) => {
+    updateStore((prev) => ({
+      ...prev,
+      entriesByDate: {
+        ...prev.entriesByDate,
+        [checkDate]: {
+          ...(prev.entriesByDate[checkDate] ?? {}),
+          [productId]: {
+            ...(prev.entriesByDate[checkDate]?.[productId] ?? {}),
+            ...patch,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      },
+    }));
+  };
+
+  const setProductDateEntry = (
+    targetDateKey: string,
+    productId: string,
+    patch: Partial<ProductVerifyEntry>,
+  ) => {
+    updateStore((prev) => ({
+      ...prev,
+      entriesByDate: {
+        ...prev.entriesByDate,
+        [targetDateKey]: {
+          ...(prev.entriesByDate[targetDateKey] ?? {}),
+          [productId]: {
+            ...(prev.entriesByDate[targetDateKey]?.[productId] ?? {}),
+            ...patch,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      },
+    }));
+  };
+
+  const handleMonthlyVerifyAllDone = (
+    product: Product,
+    ledgerRows: MonthlyLedgerRow[],
+  ) => {
+    const nowIso = new Date().toISOString();
     updateStore((prev) => {
-      const dateMap = prev.entriesByDate[checkDate] ?? {};
-      const existing = dateMap[productId] ?? {};
+      const nextEntriesByDate = { ...prev.entriesByDate };
+      for (const row of ledgerRows) {
+        const existingDateMap = nextEntriesByDate[row.dateKey] ?? {};
+        const existing = existingDateMap[product.id] ?? {};
+        const phys =
+          existing.physicalCount !== undefined
+            ? existing.physicalCount
+            : row.remaining;
+        nextEntriesByDate[row.dateKey] = {
+          ...existingDateMap,
+          [product.id]: {
+            ...existing,
+            physicalCount: phys,
+            verified: phys === row.remaining ? true : Boolean(existing.verified),
+            updatedAt: nowIso,
+          },
+        };
+      }
+      const key = `${viewMonth}:${product.id}`;
+      const closingStock =
+        ledgerRows[ledgerRows.length - 1]?.remaining ?? product.stock;
+      const totalSold = ledgerRows.reduce((s, x) => s + x.sold, 0);
       return {
         ...prev,
-        entriesByDate: {
-          ...prev.entriesByDate,
-          [checkDate]: {
-            ...dateMap,
-            [productId]: {
-              ...existing,
-              ...patch,
-              updatedAt: new Date().toISOString(),
-            },
+        entriesByDate: nextEntriesByDate,
+        monthlySignOffs: {
+          ...(prev.monthlySignOffs ?? {}),
+          [key]: {
+            monthKey: viewMonth,
+            productId: product.id,
+            completedAt: nowIso,
+            completedBy: ownerName || 'Store Owner',
+            daysVerified: ledgerRows.length,
+            totalDays: ledgerRows.length,
+            totalSold,
+            closingStock,
           },
         },
       };
     });
+    onNotify(
+      `Monthly verify all done for ${product.name} (${product.size || 'Std'}) · ${viewMonth}`,
+    );
   };
 
   const handleMarkNightDone = () => {
@@ -4291,6 +4590,27 @@ export function ProductVerifiedView({
             <tbody>
               {filteredRows.map((r, idx) => {
                 const p = r.product;
+                const isViewOpen = viewProductId === p.id;
+                const monthSignKey = `${checkDate.slice(0, 7)}:${p.id}`;
+                const monthSign = store.monthlySignOffs?.[monthSignKey];
+                const monthlyLedger = isViewOpen
+                  ? buildRangeProductLedger(
+                      p,
+                      activeLedgerRange.fromKey,
+                      activeLedgerRange.toKey,
+                      sales,
+                      purchases,
+                      returns,
+                      store.entriesByDate,
+                    )
+                  : [];
+                const visibleMonthlyRows = monthOnlyActive
+                  ? monthlyLedger.filter(
+                      (m) => m.sold > 0 || m.purchased > 0 || m.returned > 0,
+                    )
+                  : monthlyLedger;
+                const viewMonthSign =
+                  store.monthlySignOffs?.[`${viewMonth}:${p.id}`];
                 const badgeStatus = r.isMissing
                   ? `Missing ${Math.abs(r.diff!)}`
                   : r.diff !== undefined && r.diff > 0
@@ -4299,14 +4619,16 @@ export function ProductVerifiedView({
                       ? 'Verified ✓'
                       : 'Pending';
                 return (
+                  <Fragment key={p.id}>
                   <tr
-                    key={p.id}
                     className={
                       r.isMissing
                         ? 'verify-row-missing'
-                        : r.isVerified
-                          ? 'verify-row-done'
-                          : ''
+                        : isViewOpen
+                          ? 'selected-group-row'
+                          : r.isVerified
+                            ? 'verify-row-done'
+                            : ''
                     }
                   >
                     <td className="muted">
@@ -4324,6 +4646,11 @@ export function ProductVerifiedView({
                           {r.saleRefs.length > 2
                             ? ` +${r.saleRefs.length - 2} more`
                             : ''}
+                        </small>
+                      )}
+                      {monthSign && (
+                        <small className="green">
+                          Month Verified ✓ ({monthSign.monthKey})
                         </small>
                       )}
                     </td>
@@ -4400,6 +4727,19 @@ export function ProductVerifiedView({
                     <td>
                       <div className="size-row-actions">
                         <Button
+                          variant={isViewOpen ? 'default' : 'outline'}
+                          onClick={() => {
+                            if (isViewOpen) {
+                              setViewProductId(null);
+                            } else {
+                              setViewMonth(checkDate.slice(0, 7));
+                              setViewProductId(p.id);
+                            }
+                          }}
+                        >
+                          <Eye size={13} /> {isViewOpen ? 'Close' : 'View'}
+                        </Button>
+                        <Button
                           variant={r.isVerified ? 'default' : 'outline'}
                           onClick={() => {
                             if (r.isVerified) {
@@ -4419,6 +4759,326 @@ export function ProductVerifiedView({
                       </div>
                     </td>
                   </tr>
+                  {isViewOpen && (
+                    <tr className="expanded-size-row">
+                      <td colSpan={9}>
+                        <div className="size-subpanel">
+                          <div className="size-subpanel-head">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                              <span className="size-badge">{p.size || 'Std'}</span>
+                              <div>
+                                <h4>
+                                  {p.name} — {activeLedgerRange.label} Date-wise Sales &amp; Stock Ledger
+                                </h4>
+                                <small>
+                                  {p.sku} · {monthlyLedger.length}{' '}
+                                  {monthlyLedger.length === 1 ? 'day' : 'days'} · Total Sold{' '}
+                                  {monthlyLedger.reduce((s, m) => s + m.sold, 0)} · Remaining{' '}
+                                  {monthlyLedger[monthlyLedger.length - 1]?.remaining ?? p.stock}
+                                  {viewMonthSign
+                                    ? ` · Month Verified ✓ (${new Date(viewMonthSign.completedAt).toLocaleDateString('en-IN')})`
+                                    : ''}
+                                </small>
+                              </div>
+                            </div>
+                            <div className="size-row-actions" style={{ flexWrap: 'wrap' }}>
+                              <select
+                                aria-label="Select ledger duration"
+                                value={viewDuration}
+                                onChange={(e) =>
+                                  setViewDuration(e.target.value as LedgerDuration)
+                                }
+                                style={{ minHeight: 34, padding: '4px 10px', fontSize: 12 }}
+                              >
+                                {(
+                                  [
+                                    'This Month',
+                                    'Last 7 Days',
+                                    'Last 15 Days',
+                                    'Last 30 Days',
+                                    'Last Month',
+                                    'Today',
+                                    'Yesterday',
+                                    'This Year',
+                                    'Pick Month',
+                                    'Custom',
+                                  ] as const
+                                ).map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt === 'Custom' ? 'Custom Range' : opt}
+                                  </option>
+                                ))}
+                              </select>
+                              {viewDuration === 'Pick Month' && (
+                                <input
+                                  type="month"
+                                  aria-label="Select ledger month"
+                                  value={viewMonth}
+                                  onChange={(e) =>
+                                    setViewMonth(e.target.value || todayKey.slice(0, 7))
+                                  }
+                                  style={{ minHeight: 34, padding: '4px 10px', fontSize: 12 }}
+                                />
+                              )}
+                              {viewDuration === 'Custom' && (
+                                <div className="date-control" style={{ alignItems: 'center' }}>
+                                  <input
+                                    type="date"
+                                    aria-label="Ledger from date"
+                                    value={customRangeFrom}
+                                    onChange={(e) =>
+                                      setCustomRangeFrom(e.target.value || customRangeFrom)
+                                    }
+                                    style={{ minHeight: 34, padding: '4px 8px', fontSize: 12 }}
+                                  />
+                                  <input
+                                    type="date"
+                                    aria-label="Ledger to date"
+                                    value={customRangeTo}
+                                    onChange={(e) =>
+                                      setCustomRangeTo(e.target.value || todayKey)
+                                    }
+                                    style={{ minHeight: 34, padding: '4px 8px', fontSize: 12 }}
+                                  />
+                                </div>
+                              )}
+                              <Button
+                                variant="outline"
+                                onClick={() => setMonthOnlyActive((v) => !v)}
+                              >
+                                {monthOnlyActive ? 'Show all dates' : 'Only active dates'}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                disabled={!monthlyLedger.length}
+                                onClick={() =>
+                                  csv(
+                                    monthlyLedger.map((m, mIdx) => ({
+                                      slNo: mIdx + 1,
+                                      product: p.name,
+                                      size: p.size,
+                                      sku: p.sku,
+                                      date: m.dateKey,
+                                      openingStock: m.opening,
+                                      purchased: m.purchased,
+                                      saleQty: m.sold,
+                                      returned: m.returned,
+                                      remainingStock: m.remaining,
+                                      physicalCount: m.physicalCount ?? m.remaining,
+                                      variance: m.diff ?? 0,
+                                      status: m.isMissing
+                                        ? 'Missing'
+                                        : m.isVerified
+                                          ? 'Verified'
+                                          : 'Pending',
+                                    })),
+                                    `${p.sku}-${viewMonth}-monthly-ledger.csv`,
+                                  )
+                                }
+                              >
+                                <Download size={13} /> CSV
+                              </Button>
+                              <Button
+                                disabled={!monthlyLedger.length}
+                                onClick={() =>
+                                  handleMonthlyVerifyAllDone(p, monthlyLedger)
+                                }
+                              >
+                                <Check size={14} /> Monthly Verify All Done
+                              </Button>
+                            </div>
+                          </div>
+
+                          <table className="size-subtable">
+                            <thead>
+                              <tr>
+                                <th>Sl No</th>
+                                <th>Date</th>
+                                <th>Opening Stock</th>
+                                <th>Purchase (+In)</th>
+                                <th>Sale Qty</th>
+                                <th>Return (+In)</th>
+                                <th>Remaining Stock</th>
+                                <th>Physical Count</th>
+                                <th>Day Verify</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {visibleMonthlyRows.map((m, mIdx) => (
+                                <tr
+                                  key={m.dateKey}
+                                  className={
+                                    m.isMissing
+                                      ? 'verify-row-missing'
+                                      : m.isVerified
+                                        ? 'verify-row-done'
+                                        : ''
+                                  }
+                                >
+                                  <td className="muted">
+                                    <b>{mIdx + 1}</b>
+                                  </td>
+                                  <td>
+                                    <b>{formatPurchaseDateLabel(m.dateKey)}</b>
+                                  </td>
+                                  <td>{m.opening}</td>
+                                  <td>
+                                    {m.purchased > 0 ? (
+                                      <span className="badge">+{m.purchased}</span>
+                                    ) : (
+                                      '0'
+                                    )}
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`badge stock-badge ${m.sold > 0 ? '' : 'neutral'}`}
+                                    >
+                                      {m.sold}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    {m.returned > 0 ? (
+                                      <span className="badge">+{m.returned}</span>
+                                    ) : (
+                                      '0'
+                                    )}
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`badge stock-badge ${m.remaining <= p.min ? 'amber' : ''}`}
+                                    >
+                                      {m.remaining}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="1"
+                                      className={`verify-count-input ${m.isMissing ? 'input-limit-error' : ''}`}
+                                      aria-label={`Physical count for ${p.name} on ${m.dateKey}`}
+                                      placeholder={String(m.remaining)}
+                                      value={
+                                        m.physicalCount !== undefined
+                                          ? String(m.physicalCount)
+                                          : ''
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        if (raw === '') {
+                                          setProductDateEntry(m.dateKey, p.id, {
+                                            physicalCount: undefined,
+                                            verified: false,
+                                          });
+                                          return;
+                                        }
+                                        const cnt = Math.max(
+                                          0,
+                                          Math.floor(Number(raw) || 0),
+                                        );
+                                        setProductDateEntry(m.dateKey, p.id, {
+                                          physicalCount: cnt,
+                                          verified: cnt === m.remaining,
+                                        });
+                                      }}
+                                    />
+                                  </td>
+                                  <td>
+                                    <Button
+                                      variant={m.isVerified ? 'default' : 'outline'}
+                                      onClick={() =>
+                                        setProductDateEntry(m.dateKey, p.id, {
+                                          physicalCount: m.isVerified
+                                            ? m.physicalCount
+                                            : (m.physicalCount ?? m.remaining),
+                                          verified: !m.isVerified,
+                                        })
+                                      }
+                                    >
+                                      <Check size={12} />{' '}
+                                      {m.isVerified ? 'Done' : 'Verify'}
+                                    </Button>
+                                  </td>
+                                </tr>
+                              ))}
+                              {!visibleMonthlyRows.length && (
+                                <tr>
+                                  <td colSpan={9} className="muted" style={{ textAlign: 'center', padding: 18 }}>
+                                    No activity on this month filter. Switch to “Show all dates”.
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                            {monthlyLedger.length > 0 && (
+                              <tfoot>
+                                <tr>
+                                  <td colSpan={2}>
+                                    <b>
+                                      Month total ({monthlyLedger.length} days)
+                                    </b>
+                                  </td>
+                                  <td>
+                                    <b>{monthlyLedger[0]?.opening ?? 0}</b>
+                                  </td>
+                                  <td>
+                                    <b>
+                                      +
+                                      {monthlyLedger.reduce(
+                                        (s, m) => s + m.purchased,
+                                        0,
+                                      )}
+                                    </b>
+                                  </td>
+                                  <td>
+                                    <b>
+                                      {monthlyLedger.reduce(
+                                        (s, m) => s + m.sold,
+                                        0,
+                                      )}
+                                    </b>
+                                  </td>
+                                  <td>
+                                    <b>
+                                      +
+                                      {monthlyLedger.reduce(
+                                        (s, m) => s + m.returned,
+                                        0,
+                                      )}
+                                    </b>
+                                  </td>
+                                  <td>
+                                    <b>
+                                      {monthlyLedger[monthlyLedger.length - 1]
+                                        ?.remaining ?? p.stock}
+                                    </b>
+                                  </td>
+                                  <td colSpan={2}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                      <small>
+                                        {monthlyLedger.filter((m) => m.isVerified).length}{' '}
+                                        / {monthlyLedger.length} days verified
+                                      </small>
+                                      <Button
+                                        onClick={() =>
+                                          handleMonthlyVerifyAllDone(
+                                            p,
+                                            monthlyLedger,
+                                          )
+                                        }
+                                      >
+                                        <Check size={13} /> Monthly Verify All Done
+                                      </Button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            )}
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -4464,6 +5124,18 @@ export function ProductVerifiedView({
         <div className="mobile-cards-only">
           {filteredRows.map((r, idx) => {
             const p = r.product;
+            const isViewOpen = viewProductId === p.id;
+            const monthlyLedger = isViewOpen
+              ? buildRangeProductLedger(
+                  p,
+                  activeLedgerRange.fromKey,
+                  activeLedgerRange.toKey,
+                  sales,
+                  purchases,
+                  returns,
+                  store.entriesByDate,
+                )
+              : [];
             return (
               <div
                 key={p.id}
@@ -4514,7 +5186,7 @@ export function ProductVerifiedView({
                 </div>
                 <div
                   className="size-row-actions"
-                  style={{ marginTop: 10, justifyContent: 'space-between' }}
+                  style={{ marginTop: 10, justifyContent: 'space-between', flexWrap: 'wrap' }}
                 >
                   <label className="check-label" style={{ gap: 6 }}>
                     <span>Physical:</span>
@@ -4546,20 +5218,133 @@ export function ProductVerifiedView({
                       }}
                     />
                   </label>
-                  <Button
-                    variant={r.isVerified ? 'default' : 'outline'}
-                    onClick={() =>
-                      setVariantEntry(p.id, {
-                        physicalCount: r.isVerified
-                          ? r.physicalCount
-                          : (r.physicalCount ?? r.expectedStock),
-                        verified: !r.isVerified,
-                      })
-                    }
-                  >
-                    <Check size={14} /> {r.isVerified ? 'Verified' : 'Verify'}
-                  </Button>
+                  <div className="size-row-actions">
+                    <Button
+                      variant={isViewOpen ? 'default' : 'outline'}
+                      onClick={() => {
+                        if (isViewOpen) setViewProductId(null);
+                        else {
+                          setViewMonth(checkDate.slice(0, 7));
+                          setViewProductId(p.id);
+                        }
+                      }}
+                    >
+                      <Eye size={14} /> {isViewOpen ? 'Close' : 'View'}
+                    </Button>
+                    <Button
+                      variant={r.isVerified ? 'default' : 'outline'}
+                      onClick={() =>
+                        setVariantEntry(p.id, {
+                          physicalCount: r.isVerified
+                            ? r.physicalCount
+                            : (r.physicalCount ?? r.expectedStock),
+                          verified: !r.isVerified,
+                        })
+                      }
+                    >
+                      <Check size={14} /> {r.isVerified ? 'Verified' : 'Verify'}
+                    </Button>
+                  </div>
                 </div>
+                {isViewOpen && (
+                  <div className="mobile-size-breakdown">
+                    <div className="mobile-size-head" style={{ flexWrap: 'wrap', gap: 6 }}>
+                      <b>{activeLedgerRange.label}</b>
+                      <select
+                        aria-label="Select mobile ledger duration"
+                        value={viewDuration}
+                        onChange={(e) =>
+                          setViewDuration(e.target.value as LedgerDuration)
+                        }
+                        style={{ minHeight: 30, padding: '2px 8px', fontSize: 11 }}
+                      >
+                        {(
+                          [
+                            'This Month',
+                            'Last 7 Days',
+                            'Last 15 Days',
+                            'Last 30 Days',
+                            'Last Month',
+                            'Today',
+                            'Yesterday',
+                            'This Year',
+                            'Pick Month',
+                            'Custom',
+                          ] as const
+                        ).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt === 'Custom' ? 'Custom Range' : opt}
+                          </option>
+                        ))}
+                      </select>
+                      {viewDuration === 'Pick Month' && (
+                        <input
+                          type="month"
+                          aria-label="Select mobile ledger month"
+                          value={viewMonth}
+                          onChange={(e) =>
+                            setViewMonth(e.target.value || todayKey.slice(0, 7))
+                          }
+                          style={{ minHeight: 30, padding: '2px 8px', fontSize: 11 }}
+                        />
+                      )}
+                      {viewDuration === 'Custom' && (
+                        <div className="date-control" style={{ width: '100%' }}>
+                          <input
+                            type="date"
+                            aria-label="Mobile ledger from date"
+                            value={customRangeFrom}
+                            onChange={(e) =>
+                              setCustomRangeFrom(e.target.value || customRangeFrom)
+                            }
+                            style={{ minHeight: 30, padding: '2px 6px', fontSize: 11, flex: 1 }}
+                          />
+                          <input
+                            type="date"
+                            aria-label="Mobile ledger to date"
+                            value={customRangeTo}
+                            onChange={(e) =>
+                              setCustomRangeTo(e.target.value || todayKey)
+                            }
+                            style={{ minHeight: 30, padding: '2px 6px', fontSize: 11, flex: 1 }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                    {monthlyLedger.map((m) => (
+                      <div key={m.dateKey} className="mobile-size-row">
+                        <div className="mobile-size-meta">
+                          <b>{formatPurchaseDateLabel(m.dateKey)}</b>
+                          <small>
+                            Open {m.opening} · Sale {m.sold} · Rem {m.remaining}
+                          </small>
+                        </div>
+                        <Button
+                          variant={m.isVerified ? 'default' : 'outline'}
+                          onClick={() =>
+                            setProductDateEntry(m.dateKey, p.id, {
+                              physicalCount: m.isVerified
+                                ? m.physicalCount
+                                : (m.physicalCount ?? m.remaining),
+                              verified: !m.isVerified,
+                            })
+                          }
+                        >
+                          <Check size={12} /> {m.isVerified ? 'Done' : 'Verify'}
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      disabled={!monthlyLedger.length}
+                      onClick={() =>
+                        handleMonthlyVerifyAllDone(p, monthlyLedger)
+                      }
+                      style={{ marginTop: 6 }}
+                    >
+                      <Check size={14} /> Monthly Verify All Done
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })}

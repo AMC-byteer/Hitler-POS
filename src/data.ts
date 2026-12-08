@@ -756,3 +756,93 @@ export function csv(rows: Record<string, any>[], name: string) {
     'text/csv',
   );
 }
+
+const SIZE_ORDER = [
+  'XXS',
+  'XS',
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+  '2XL',
+  '3XL',
+  '4XL',
+  'FREE',
+  '28',
+  '30',
+  '32',
+  '34',
+  '36',
+  '38',
+  '40',
+  '42',
+];
+
+function sizeRank(size: string): number {
+  const idx = SIZE_ORDER.indexOf(size.trim().toUpperCase());
+  return idx >= 0 ? idx : 999;
+}
+
+export type ProductGroup = {
+  key: string;
+  name: string;
+  category: string;
+  brand: string;
+  image: string;
+  variants: Product[];
+  totalStock: number;
+  minCost: number;
+  maxCost: number;
+  minMrp: number;
+  maxMrp: number;
+  maxDiscountLabel: string;
+  hasLowOrEmpty: boolean;
+};
+
+export function groupProductsByName(products: Product[]): ProductGroup[] {
+  const map = new Map<string, Product[]>();
+  for (const p of products) {
+    const key = p.name.trim().toLowerCase() || p.id;
+    const list = map.get(key) ?? [];
+    list.push(p);
+    map.set(key, list);
+  }
+  const groups: ProductGroup[] = [];
+  for (const [key, list] of map.entries()) {
+    const variants = [...list].sort(
+      (a, b) =>
+        sizeRank(a.size) - sizeRank(b.size) ||
+        a.size.localeCompare(b.size) ||
+        a.sku.localeCompare(b.sku),
+    );
+    const first = variants[0];
+    const costs = variants.map((v) => v.cost || 0);
+    const mrps = variants.map((v) => Math.max(v.mrp || v.price, v.price));
+    const maxDiscs = [
+      ...new Set(
+        variants
+          .filter((v) => v.maxDiscount !== undefined)
+          .map((v) => v.maxDiscount as number),
+      ),
+    ];
+    groups.push({
+      key,
+      name: first.name,
+      category: first.category,
+      brand: variants.find((v) => v.brand)?.brand || '',
+      image: first.image,
+      variants,
+      totalStock: variants.reduce((s, v) => s + (v.stock || 0), 0),
+      minCost: Math.min(...costs),
+      maxCost: Math.max(...costs),
+      minMrp: Math.min(...mrps),
+      maxMrp: Math.max(...mrps),
+      maxDiscountLabel: maxDiscs.length
+        ? maxDiscs.map((d) => money(d)).join('–')
+        : '—',
+      hasLowOrEmpty: variants.some((v) => v.stock <= v.min),
+    });
+  }
+  return groups;
+}

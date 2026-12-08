@@ -609,7 +609,7 @@ export async function syncSnapshotToSupabase(
         quantity: p.quantity,
         price: p.price ?? 0,
         tax: p.tax ?? 0,
-        amount: p.amount ?? 0,
+        amount: p.amount ?? p.total ?? 0,
         unpaid: Boolean(p.unpaid),
         date: p.date,
       })),
@@ -761,18 +761,27 @@ export async function loadStoreFromSupabase(
       amount: Number(e.amount ?? 0),
       date: String(e.date ?? ''),
     })),
-    purchases: (purchaseRows ?? []).map((p) => ({
-      id: String(p.id),
-      productId: p.product_id ?? undefined,
-      product: String(p.product ?? ''),
-      supplier: String(p.supplier ?? ''),
-      quantity: Number(p.quantity ?? 1),
-      price: Number(p.price ?? 0),
-      tax: Number(p.tax ?? 0),
-      amount: Number(p.amount ?? 0),
-      unpaid: Boolean(p.unpaid),
-      date: String(p.date ?? ''),
-    })),
+    purchases: (purchaseRows ?? []).map((p) => {
+      const qty = Number(p.quantity ?? 1);
+      const unitPrice = Number(p.price ?? 0);
+      const taxPct = Number(p.tax ?? 0);
+      const resolvedAmount = Number(
+        p.amount ?? p.total ?? qty * unitPrice * (1 + taxPct / 100),
+      );
+      return {
+        id: String(p.id),
+        productId: p.product_id ?? undefined,
+        product: String(p.product ?? ''),
+        supplier: String(p.supplier ?? ''),
+        quantity: qty,
+        price: unitPrice,
+        tax: taxPct,
+        amount: resolvedAmount,
+        total: resolvedAmount,
+        unpaid: Boolean(p.unpaid),
+        date: String(p.date ?? ''),
+      };
+    }),
     movements: (movementRows ?? []).map((m) => ({
       id: String(m.id),
       productId: m.product_id ?? undefined,

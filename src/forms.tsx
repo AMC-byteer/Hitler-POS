@@ -1,7 +1,13 @@
 import { useState } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from './ui';
-import { DEFAULT_PRODUCT_IMAGE, money, type State, type Line } from './data';
+import {
+  DEFAULT_PRODUCT_IMAGE,
+  groupProductsByName,
+  money,
+  type State,
+  type Line,
+} from './data';
 
 const DEFAULT_CATEGORIES = [
   'Formal shirts',
@@ -49,6 +55,43 @@ export function RecordForm({
     value?.category || categoryOptions[0],
   );
   const [customCategory, setCustomCategory] = useState('');
+  const canMultiSize = kind === 'product' && !value?.id && !value?.size;
+  const [multiSize, setMultiSize] = useState(false);
+  const [sizeRows, setSizeRows] = useState<
+    { size: string; enabled: boolean; stock: number }[]
+  >([
+    { size: 'S', enabled: true, stock: 5 },
+    { size: 'M', enabled: true, stock: 10 },
+    { size: 'L', enabled: true, stock: 10 },
+    { size: 'XL', enabled: true, stock: 5 },
+    { size: 'XXL', enabled: false, stock: 0 },
+  ]);
+  const [newSizeLabel, setNewSizeLabel] = useState('');
+  const purchaseGroups =
+    kind === 'purchase' ? groupProductsByName(db.products) : [];
+  const [purchaseGroupKey, setPurchaseGroupKey] = useState<string>(
+    () => (kind === 'purchase' ? groupProductsByName(db.products)[0]?.key ?? '' : ''),
+  );
+  const selectedPurchaseGroup =
+    purchaseGroups.find((g) => g.key === purchaseGroupKey) ||
+    purchaseGroups[0];
+  const [purchaseQtyById, setPurchaseQtyById] = useState<
+    Record<string, number>
+  >(() => {
+    if (kind !== 'purchase') return {};
+    const firstGroup = groupProductsByName(db.products)[0];
+    if (!firstGroup || firstGroup.variants.length !== 1) return {};
+    return { [firstGroup.variants[0].id]: 1 };
+  });
+  const [purchaseUnitPrice, setPurchaseUnitPrice] = useState<string>(() => {
+    if (kind !== 'purchase') return '0';
+    const firstGroup = groupProductsByName(db.products)[0];
+    return String(firstGroup?.variants[0]?.cost ?? 0);
+  });
+  const [purchaseTax, setPurchaseTax] = useState<string>(() =>
+    String(db.settings.gst ?? 0),
+  );
+  const [purchaseError, setPurchaseError] = useState('');
 
   const field = (
     name: string,
@@ -128,8 +171,75 @@ export function RecordForm({
               ? undefined
               : Math.min(data.mrp, Math.max(0, Number(rawMax)));
           data.image = image || db.products[0]?.image || DEFAULT_PRODUCT_IMAGE;
+          if (multiSize) {
+            const activeRows = sizeRows.filter(
+              (r) => r.enabled && r.size.trim(),
+            );
+            if (!activeRows.length) return;
+            const baseSku = String(data.sku || 'KYN').trim();
+            const items = activeRows.map((r, i) => {
+              const cleanSize = r.size.trim();
+              const skuSuffix = cleanSize
+                .toUpperCase()
+                .replace(/[^A-Z0-9]/g, '');
+              return {
+                ...data,
+                id: crypto.randomUUID(),
+                size: cleanSize,
+                stock: Math.max(0, Number(r.stock) || 0),
+                sku:
+                  activeRows.length === 1 && i === 0
+                    ? baseSku
+                    : `${baseSku}-${skuSuffix || i + 1}`,
+              };
+            });
+            onSave({ __multiSizes: true, items });
+            return;
+          }
         }
-        if (kind === 'purchase') data.unpaid = data.unpaid === 'on';
+        if (kind === 'purchase') {
+          if (!selectedPurchaseGroup) {
+            setPurchaseError('Please select a product.');
+            return;
+          }
+          const unitPrice = Math.max(0, Number(purchaseUnitPrice) || 0);
+          const rawTax = String(purchaseTax ?? '').trim();
+          const taxPct = rawTax === '' ? 0 : Math.max(0, Number(rawTax) || 0);
+          const rawDate =
+            String(data.date ?? '').trim() ||
+            new Date().toISOString().slice(0, 10);
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const entryDate =
+            rawDate === todayStr
+              ? new Date().toISOString()
+              : new Date(`${rawDate}T12:00:00`).toISOString();
+          const supplier = String(data.supplier ?? '').trim();
+          const unpaid = data.unpaid === 'on';
+          const items = selectedPurchaseGroup.variants
+            .map((v) => {
+              const q = Math.max(0, Math.floor(Number(purchaseQtyById[v.id] ?? 0)));
+              return {
+                productId: v.id,
+                productName: v.name,
+                size: v.size,
+                sku: v.sku,
+                quantity: q,
+                price: unitPrice,
+                tax: taxPct,
+                supplier,
+                unpaid,
+                date: entryDate,
+              };
+            })
+            .filter((item) => item.quantity > 0);
+          if (!items.length) {
+            setPurchaseError('Enter purchase quantity (> 0) for at least one size.');
+            return;
+          }
+          setPurchaseError('');
+          onSave({ __multiPurchase: true, items });
+          return;
+        }
         if (kind === 'return') data.sellable = data.sellable === 'on';
         if (kind === 'staff') {
           data.active = data.active === 'on';
@@ -177,7 +287,7 @@ export function RecordForm({
               )}
             </label>
             {field('brand', 'Brand (optional)', 'text', '', false, 'Optional')}
-            {field('size', 'Size', 'text', 'M')}
+            {!multiSize && field('size', 'Size', 'text', 'M')}
             {field('color', 'Colour (optional)', 'text', '', false, 'Optional')}
             {field('cost', 'Purchase price (₹)', 'number', 450)}
             {field('mrp', 'MRP (₹)', 'number', 1499)}
@@ -197,8 +307,108 @@ export function RecordForm({
               false,
               `Optional (default 0%)`,
             )}
-            {field('stock', 'Stock quantity', 'number', 10)}
+            {!multiSize && field('stock', 'Stock quantity', 'number', 10)}
             {field('min', 'Minimum stock', 'number', 5)}
+            {canMultiSize && (
+              <div className="multi-size-box">
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={multiSize}
+                    onChange={(e) => setMultiSize(e.target.checked)}
+                  />
+                  <b>Add multiple sizes & quantities at once (e.g. S, M, L, XL)</b>
+                </label>
+                {multiSize && (
+                  <>
+                    <div className="multi-size-grid">
+                      {sizeRows.map((row, idx) => (
+                        <div
+                          key={row.size}
+                          className={`multi-size-row ${row.enabled ? 'active' : ''}`}
+                        >
+                          <label className="check-label">
+                            <input
+                              type="checkbox"
+                              checked={row.enabled}
+                              onChange={(e) =>
+                                setSizeRows((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx
+                                      ? { ...x, enabled: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                            />
+                            <b>{row.size}</b>
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            aria-label={`Quantity for size ${row.size}`}
+                            disabled={!row.enabled}
+                            value={row.stock}
+                            onChange={(e) =>
+                              setSizeRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        stock: Math.max(
+                                          0,
+                                          Number(e.target.value),
+                                        ),
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="multi-size-add">
+                      <input
+                        type="text"
+                        placeholder="Custom size (e.g. 32 or 3XL)"
+                        value={newSizeLabel}
+                        onChange={(e) => setNewSizeLabel(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          const s = newSizeLabel.trim();
+                          if (!s) return;
+                          if (
+                            sizeRows.some(
+                              (r) => r.size.toLowerCase() === s.toLowerCase(),
+                            )
+                          ) {
+                            setSizeRows((prev) =>
+                              prev.map((r) =>
+                                r.size.toLowerCase() === s.toLowerCase()
+                                  ? { ...r, enabled: true }
+                                  : r,
+                              ),
+                            );
+                          } else {
+                            setSizeRows((prev) => [
+                              ...prev,
+                              { size: s, enabled: true, stock: 5 },
+                            ]);
+                          }
+                          setNewSizeLabel('');
+                        }}
+                      >
+                        + Add size
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             {field('hsn', 'HSN code (optional)', 'text', '', false, 'Optional')}
             <label key="supplier">
               Supplier (optional)
@@ -314,39 +524,238 @@ export function RecordForm({
         )}
         {kind === 'purchase' && (
           <>
-            <label>
-              Product
-              <select name="product">
-                {db.products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {p.size} · {p.sku}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {select(
-              'supplier',
-              'Supplier',
-              db.suppliers.length
-                ? db.suppliers.map((s) => s.name)
-                : ['Direct / In-house'],
+            {!purchaseGroups.length ? (
+              <div className="info-note" style={{ gridColumn: '1 / -1' }}>
+                No products in catalog yet. Add a product first before recording
+                a purchase entry.
+              </div>
+            ) : (
+              <>
+                <label style={{ gridColumn: '1 / -1' }}>
+                  Select product
+                  <select
+                    name="productGroup"
+                    value={selectedPurchaseGroup?.key ?? ''}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setPurchaseGroupKey(nextKey);
+                      const nextGroup = purchaseGroups.find(
+                        (g) => g.key === nextKey,
+                      );
+                      setPurchaseUnitPrice(
+                        String(nextGroup?.variants[0]?.cost ?? 0),
+                      );
+                      if (nextGroup && nextGroup.variants.length === 1) {
+                        setPurchaseQtyById({ [nextGroup.variants[0].id]: 1 });
+                      } else {
+                        setPurchaseQtyById({});
+                      }
+                      setPurchaseError('');
+                    }}
+                  >
+                    {purchaseGroups.map((g) => (
+                      <option key={g.key} value={g.key}>
+                        {g.name} ({g.variants.length}{' '}
+                        {g.variants.length === 1 ? 'size' : 'sizes'} · Stock{' '}
+                        {g.totalStock})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {selectedPurchaseGroup && (
+                  <div className="multi-size-box">
+                    <div className="multi-purchase-head">
+                      <div>
+                        <strong>Size-wise Purchase Quantities</strong>
+                        <small>
+                          Enter quantity for the sizes you purchased (leave 0 for
+                          unpurchased sizes)
+                        </small>
+                      </div>
+                      <div className="multi-purchase-quick">
+                        <button
+                          type="button"
+                          className="btn outline"
+                          onClick={() => {
+                            const next: Record<string, number> = {};
+                            selectedPurchaseGroup.variants.forEach((v) => {
+                              next[v.id] = 5;
+                            });
+                            setPurchaseQtyById(next);
+                            setPurchaseError('');
+                          }}
+                        >
+                          Fill 5 each
+                        </button>
+                        <button
+                          type="button"
+                          className="btn outline"
+                          onClick={() => {
+                            setPurchaseQtyById({});
+                            setPurchaseError('');
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="table-scroll">
+                      <table className="data-table size-subtable purchase-size-table">
+                        <thead>
+                          <tr>
+                            <th>Size</th>
+                            <th>SKU</th>
+                            <th>Current Stock</th>
+                            <th>Purchase Qty</th>
+                            <th>Line Total</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedPurchaseGroup.variants.map((v) => {
+                            const q = purchaseQtyById[v.id] ?? 0;
+                            const unit = Math.max(
+                              0,
+                              Number(purchaseUnitPrice) || 0,
+                            );
+                            const taxPct = Math.max(0, Number(purchaseTax) || 0);
+                            const lineAmt = q * unit * (1 + taxPct / 100);
+                            return (
+                              <tr
+                                key={v.id}
+                                className={q > 0 ? 'selected-group-row' : ''}
+                              >
+                                <td>
+                                  <strong>{v.size || 'Std'}</strong>
+                                  {v.color ? (
+                                    <span className="muted-inline">
+                                      {' '}
+                                      · {v.color}
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="mono">{v.sku}</td>
+                                <td>
+                                  <span
+                                    className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
+                                  >
+                                    {v.stock}
+                                  </span>
+                                </td>
+                                <td>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    aria-label={`Purchase quantity for size ${v.size || 'Std'}`}
+                                    value={q === 0 ? '' : q}
+                                    placeholder="0"
+                                    onChange={(e) => {
+                                      const val = Math.max(
+                                        0,
+                                        Math.floor(Number(e.target.value) || 0),
+                                      );
+                                      setPurchaseQtyById((prev) => ({
+                                        ...prev,
+                                        [v.id]: val,
+                                      }));
+                                      setPurchaseError('');
+                                    }}
+                                  />
+                                </td>
+                                <td>
+                                  <strong>{money(lineAmt)}</strong>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <label key="date">
+                  Purchase date
+                  <input
+                    name="date"
+                    type="date"
+                    required
+                    defaultValue={new Date().toISOString().slice(0, 10)}
+                  />
+                </label>
+                <label key="supplier">
+                  Supplier (optional)
+                  <select name="supplier" defaultValue="">
+                    <option value="">Optional (None)</option>
+                    {db.suppliers.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label key="price">
+                  Purchase price per piece (₹)
+                  <input
+                    name="price"
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={purchaseUnitPrice}
+                    onChange={(e) => setPurchaseUnitPrice(e.target.value)}
+                  />
+                </label>
+                <label key="tax">
+                  Tax (%) (optional)
+                  <input
+                    name="tax"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={purchaseTax}
+                    onChange={(e) => setPurchaseTax(e.target.value)}
+                  />
+                </label>
+                <label className="check-label">
+                  <input name="unpaid" type="checkbox" /> Purchase is unpaid
+                </label>
+                {(() => {
+                  const totalQty = (selectedPurchaseGroup?.variants ?? []).reduce(
+                    (s, v) => s + (purchaseQtyById[v.id] ?? 0),
+                    0,
+                  );
+                  const unit = Math.max(0, Number(purchaseUnitPrice) || 0);
+                  const taxPct = Math.max(0, Number(purchaseTax) || 0);
+                  const totalAmt = totalQty * unit * (1 + taxPct / 100);
+                  return (
+                    <div className="info-note" style={{ gridColumn: '1 / -1' }}>
+                      Selected Sizes:{' '}
+                      <b>
+                        {
+                          (selectedPurchaseGroup?.variants ?? []).filter(
+                            (v) => (purchaseQtyById[v.id] ?? 0) > 0,
+                          ).length
+                        }
+                      </b>{' '}
+                      · Total Qty: <b>{totalQty}</b> · Estimated Total:{' '}
+                      <b>{money(totalAmt)}</b>
+                    </div>
+                  );
+                })()}
+                {purchaseError && (
+                  <div
+                    className="form-inline-error"
+                    style={{ gridColumn: '1 / -1' }}
+                  >
+                    {purchaseError}
+                  </div>
+                )}
+              </>
             )}
-            <label>
-              Quantity
-              <input
-                name="quantity"
-                type="number"
-                min="1"
-                step="1"
-                required
-                defaultValue="1"
-              />
-            </label>
-            {field('price', 'Purchase price per piece (₹)', 'number', 500)}
-            {field('tax', 'Tax (%)', 'number', db.settings.gst)}
-            <label className="check-label">
-              <input name="unpaid" type="checkbox" /> Purchase is unpaid
-            </label>
           </>
         )}
         {kind === 'return' && (

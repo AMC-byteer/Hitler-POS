@@ -7,6 +7,7 @@ import {
   saleAmounts,
   maxLineUnitDiscount,
   validateStaffDiscount,
+  groupProductsByName,
   buildItemSalesReport,
   buildItemReturnsReport,
   createAttendanceSession,
@@ -256,4 +257,21 @@ test('owner max discount limit blocks staff discounts above the allowed cap', ()
   );
   assert.equal(zeroCap.allowed, false);
   assert.equal(zeroCap.maxAllowed, 0);
+});
+
+test('groupProductsByName groups size variants in standard size order and totals stock', () => {
+  const variants = [
+    { ...p, id: 'v-xl', name: 'Checked Shirt', size: 'XL', stock: 5, sku: 'CS-XL' },
+    { ...p, id: 'v-s', name: 'Checked Shirt', size: 'S', stock: 8, sku: 'CS-S' },
+    { ...p, id: 'v-m', name: 'Checked Shirt', size: 'M', stock: 12, sku: 'CS-M' },
+    { ...p, id: 'v-l', name: 'Checked Shirt', size: 'L', stock: 0, sku: 'CS-L' },
+  ];
+  const groups = groupProductsByName(variants);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].totalStock, 25);
+  assert.deepEqual(
+    groups[0].variants.map((v) => v.size),
+    ['S', 'M', 'L', 'XL'],
+  );
+  assert.equal(groups[0].hasLowOrEmpty, true);
 });

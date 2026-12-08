@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
   Clock,
   Download,
   LogOut,
@@ -14,6 +17,8 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Trash2,
+  Truck,
   UserCheck,
   UserPlus,
   Users,
@@ -33,6 +38,7 @@ import {
   type AttendanceSession,
   type OwnerAccount,
   type Product,
+  type ProductGroup,
   type Role,
   type Sale,
   type StaffMember,
@@ -2677,6 +2683,1080 @@ export function ProfileSection({
         </div>
       </div>
     </section>
+  );
+}
+
+export function ProductGroupTables({
+  mode,
+  groups,
+  selectedKey,
+  onSelectKey,
+  onAddSize,
+  onAdjustStock,
+  onEdit,
+  onDuplicate,
+  onDelete,
+}: {
+  mode: 'Products' | 'Inventory';
+  groups: ProductGroup[];
+  selectedKey: string;
+  onSelectKey: (key: string) => void;
+  onAddSize: (sample: Product) => void;
+  onAdjustStock: (p: Product) => void;
+  onEdit: (p: Product) => void;
+  onDuplicate: (p: Product) => void;
+  onDelete: (p: Product) => void;
+}) {
+  const formatRange = (min: number, max: number) =>
+    min === max ? money(min) : `${money(min)}–${money(max)}`;
+
+  return (
+    <section className="card">
+      <div className="table-wrap desktop-table-only">
+        <table>
+          <thead>
+            <tr>
+              <th>Sl No</th>
+              <th>Product Name</th>
+              <th>Category</th>
+              <th>Purchase price</th>
+              <th>MRP</th>
+              <th>Max Disc</th>
+              <th>Sizes & Qty</th>
+              <th>Total Qty</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map((g, idx) => {
+              const isSelected = selectedKey === g.key;
+              return (
+                <Fragment key={g.key}>
+                  <tr
+                    className={isSelected ? 'selected-group-row' : undefined}
+                    onClick={() => onSelectKey(isSelected ? '' : g.key)}
+                  >
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
+                    <td>
+                      <b>{g.name}</b>
+                      <small>
+                        {g.variants.length}{' '}
+                        {g.variants.length === 1 ? 'size' : 'sizes'}
+                        {g.brand ? ` · ${g.brand}` : ''}
+                      </small>
+                    </td>
+                    <td>{g.category}</td>
+                    <td>{formatRange(g.minCost, g.maxCost)}</td>
+                    <td>{formatRange(g.minMrp, g.maxMrp)}</td>
+                    <td>{g.maxDiscountLabel}</td>
+                    <td>
+                      <div className="size-chip-row">
+                        {g.variants.map((v) => (
+                          <span
+                            key={v.id}
+                            className={`size-qty-pill ${v.stock <= v.min ? 'warn' : ''}`}
+                          >
+                            {v.size || 'Std'}: <b>{v.stock}</b>
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`badge stock-badge ${g.totalStock === 0 || g.hasLowOrEmpty ? 'amber' : ''}`}
+                      >
+                        {g.totalStock}
+                      </span>
+                    </td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        variant="outline"
+                        onClick={() => onSelectKey(isSelected ? '' : g.key)}
+                      >
+                        {isSelected ? (
+                          <>
+                            <ChevronDown size={15} /> Hide sizes
+                          </>
+                        ) : (
+                          <>
+                            <ChevronRight size={15} /> View sizes
+                          </>
+                        )}
+                      </Button>
+                    </td>
+                  </tr>
+                  {isSelected && (
+                    <tr className="expanded-size-row">
+                      <td colSpan={9}>
+                        <div className="size-subpanel">
+                          <div className="size-subpanel-head">
+                            <div>
+                              <h4>
+                                {g.name} · Size-wise Quantity Breakdown
+                              </h4>
+                              <small>
+                                {g.variants.length}{' '}
+                                {g.variants.length === 1 ? 'size' : 'sizes'} ·
+                                Total stock: <b>{g.totalStock} pcs</b>
+                              </small>
+                            </div>
+                            <Button
+                              variant="outline"
+                              onClick={() => onAddSize(g.variants[0])}
+                            >
+                              <Plus size={14} /> Add size
+                            </Button>
+                          </div>
+                          <table className="size-subtable">
+                            <thead>
+                              <tr>
+                                <th>Sl No</th>
+                                <th>Size</th>
+                                <th>Colour</th>
+                                <th>SKU</th>
+                                <th>Purchase (₹)</th>
+                                <th>MRP (₹)</th>
+                                <th>Max Disc (₹)</th>
+                                <th>Quantity</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {g.variants.map((v, vIdx) => (
+                                <tr key={v.id}>
+                                  <td className="muted">
+                                    <b>{vIdx + 1}</b>
+                                  </td>
+                                  <td>
+                                    <b>{v.size || '—'}</b>
+                                  </td>
+                                  <td>{v.color || '—'}</td>
+                                  <td className="muted">{v.sku}</td>
+                                  <td>{money(v.cost)}</td>
+                                  <td>{money(Math.max(v.mrp || v.price, v.price))}</td>
+                                  <td>
+                                    {v.maxDiscount !== undefined
+                                      ? money(v.maxDiscount)
+                                      : '—'}
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
+                                    >
+                                      {v.stock}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`badge ${v.stock <= v.min ? 'amber' : ''}`}
+                                    >
+                                      {v.stock === 0
+                                        ? 'Out of stock'
+                                        : v.stock <= v.min
+                                          ? 'Low stock'
+                                          : 'In stock'}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <div className="size-row-actions">
+                                      {mode === 'Inventory' ? (
+                                        <Button
+                                          variant="outline"
+                                          onClick={() => onAdjustStock(v)}
+                                        >
+                                          <Plus size={14} /> Adjust stock
+                                        </Button>
+                                      ) : (
+                                        <>
+                                          <Button
+                                            variant="outline"
+                                            onClick={() => onEdit(v)}
+                                          >
+                                            Edit
+                                          </Button>
+                                          <button
+                                            className="icon-btn"
+                                            aria-label={`Duplicate ${v.name} ${v.size}`}
+                                            title="Duplicate size"
+                                            onClick={() => onDuplicate(v)}
+                                          >
+                                            <ClipboardList size={15} />
+                                          </button>
+                                          <button
+                                            className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
+                                            aria-label={
+                                              v.stock > 0
+                                                ? `Cannot delete while stock is ${v.stock}`
+                                                : `Delete ${v.name} ${v.size}`
+                                            }
+                                            title={
+                                              v.stock > 0
+                                                ? `Stock must be 0 to delete (current: ${v.stock})`
+                                                : `Delete ${v.name} ${v.size}`
+                                            }
+                                            onClick={() => onDelete(v)}
+                                          >
+                                            <Trash2 size={15} />
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr>
+                                <td colSpan={7}>
+                                  <b>
+                                    All Sizes Total ({g.variants.length}{' '}
+                                    {g.variants.length === 1 ? 'size' : 'sizes'})
+                                  </b>
+                                </td>
+                                <td>
+                                  <b>{g.totalStock}</b>
+                                </td>
+                                <td colSpan={2} />
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+        {!groups.length && (
+          <div className="empty">No matching products found.</div>
+        )}
+      </div>
+
+      <div className="mobile-cards-only">
+        {groups.map((g, idx) => {
+          const isSelected = selectedKey === g.key;
+          return (
+            <div key={g.key} className="mobile-record-card">
+              <button
+                type="button"
+                className="mobile-group-trigger"
+                onClick={() => onSelectKey(isSelected ? '' : g.key)}
+              >
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <b>
+                      #{idx + 1} · {g.name}
+                    </b>
+                    <span>
+                      {g.category}
+                      {g.brand ? ` · ${g.brand}` : ''} · {g.variants.length}{' '}
+                      {g.variants.length === 1 ? 'size' : 'sizes'}
+                    </span>
+                  </div>
+                  <span
+                    className={`badge stock-badge ${g.totalStock === 0 || g.hasLowOrEmpty ? 'amber' : ''}`}
+                  >
+                    {g.totalStock} qty
+                  </span>
+                </div>
+                <div className="size-chip-row">
+                  {g.variants.map((v) => (
+                    <span
+                      key={v.id}
+                      className={`size-qty-pill ${v.stock <= v.min ? 'warn' : ''}`}
+                    >
+                      {v.size || 'Std'}: <b>{v.stock}</b>
+                    </span>
+                  ))}
+                </div>
+                <div className="mobile-record-sub">
+                  <span>Purchase {formatRange(g.minCost, g.maxCost)}</span>
+                  <span>MRP {formatRange(g.minMrp, g.maxMrp)}</span>
+                </div>
+              </button>
+              {isSelected && (
+                <div className="mobile-size-breakdown">
+                  <div className="mobile-size-head">
+                    <b>Sizes & Quantities</b>
+                    <Button
+                      variant="outline"
+                      onClick={() => onAddSize(g.variants[0])}
+                    >
+                      <Plus size={13} /> Add size
+                    </Button>
+                  </div>
+                  {g.variants.map((v) => (
+                    <div key={v.id} className="mobile-size-row">
+                      <div className="mobile-size-meta">
+                        <b>
+                          {v.size || 'Std'}
+                          {v.color ? ` · ${v.color}` : ''}
+                        </b>
+                        <small>
+                          {v.sku} · Cost {money(v.cost)} · MRP{' '}
+                          {money(Math.max(v.mrp || v.price, v.price))}
+                        </small>
+                      </div>
+                      <span
+                        className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
+                      >
+                        {v.stock}
+                      </span>
+                      <div className="size-row-actions">
+                        {mode === 'Inventory' ? (
+                          <Button
+                            variant="outline"
+                            onClick={() => onAdjustStock(v)}
+                          >
+                            <Plus size={13} /> Stock
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              variant="outline"
+                              onClick={() => onEdit(v)}
+                            >
+                              Edit
+                            </Button>
+                            <button
+                              className={`icon-btn ${v.stock > 0 ? 'delete-blocked' : ''}`}
+                              aria-label={`Delete ${v.name} ${v.size}`}
+                              onClick={() => onDelete(v)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {!groups.length && (
+          <div className="empty">No matching products found.</div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export type PurchaseRecord = {
+  id: string;
+  productId?: string;
+  product: string;
+  supplier?: string;
+  quantity: number;
+  price: number;
+  tax?: number;
+  amount?: number;
+  total?: number;
+  unpaid?: boolean;
+  date: string;
+};
+
+function purchaseRowTotal(p: PurchaseRecord): number {
+  const raw = p.total ?? p.amount;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const num = Number(raw);
+    if (Number.isFinite(num)) return num;
+  }
+  const qty = Number(p.quantity) || 0;
+  const price = Number(p.price) || 0;
+  const tax = Number(p.tax) || 0;
+  return qty * price * (1 + tax / 100);
+}
+
+function purchaseDateKey(dateStr: string): string {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return String(dateStr || '').slice(0, 10) || 'Unknown';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatPurchaseDateLabel(dateKey: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return dateKey;
+  const d = new Date(`${dateKey}T12:00:00`);
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function PurchaseEntriesView({
+  products,
+  purchases,
+  period,
+  setPeriod,
+  startDate,
+  setStartDate,
+  endDate,
+  setEndDate,
+  dateMatches,
+  onNewPurchase,
+  onTogglePaid,
+  onDeletePurchase,
+}: {
+  products: Product[];
+  purchases: PurchaseRecord[];
+  period: string;
+  setPeriod: (p: string) => void;
+  startDate: string;
+  setStartDate: (d: string) => void;
+  endDate: string;
+  setEndDate: (d: string) => void;
+  dateMatches: (d: string) => boolean;
+  onNewPurchase: () => void;
+  onTogglePaid: (p: PurchaseRecord) => void;
+  onDeletePurchase: (p: PurchaseRecord) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Paid' | 'Unpaid'>('All');
+  const [expandedDate, setExpandedDate] = useState<string | null>(null);
+
+  const productById = new Map(products.map((pr) => [pr.id, pr]));
+
+  const filtered = purchases
+    .filter((p) => {
+      if (!dateMatches(p.date)) return false;
+      if (statusFilter === 'Paid' && p.unpaid) return false;
+      if (statusFilter === 'Unpaid' && !p.unpaid) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      const linked = p.productId ? productById.get(p.productId) : undefined;
+      return `${p.id} ${p.product} ${p.supplier ?? ''} ${linked?.sku ?? ''} ${linked?.size ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  const totalQty = filtered.reduce((s, p) => s + (Number(p.quantity) || 0), 0);
+  const totalAmount = filtered.reduce((s, p) => s + purchaseRowTotal(p), 0);
+  const unpaidEntries = filtered.filter((p) => Boolean(p.unpaid));
+  const unpaidTotal = unpaidEntries.reduce((s, p) => s + purchaseRowTotal(p), 0);
+
+  const dateGroupsMap = new Map<
+    string,
+    {
+      dateKey: string;
+      rows: PurchaseRecord[];
+      totalQty: number;
+      paidAmount: number;
+      unpaidAmount: number;
+      totalAmount: number;
+    }
+  >();
+
+  filtered.forEach((p) => {
+    const key = purchaseDateKey(p.date);
+    const amt = purchaseRowTotal(p);
+    const qty = Number(p.quantity) || 0;
+    const cur = dateGroupsMap.get(key) ?? {
+      dateKey: key,
+      rows: [],
+      totalQty: 0,
+      paidAmount: 0,
+      unpaidAmount: 0,
+      totalAmount: 0,
+    };
+    cur.rows.push(p);
+    cur.totalQty += qty;
+    cur.totalAmount += amt;
+    if (p.unpaid) cur.unpaidAmount += amt;
+    else cur.paidAmount += amt;
+    dateGroupsMap.set(key, cur);
+  });
+
+  const dateGroups = [...dateGroupsMap.values()].sort((a, b) =>
+    b.dateKey.localeCompare(a.dateKey),
+  );
+
+  return (
+    <div className="purchase-entries-stack">
+      <div className="card toolbar">
+        <div className="search-box">
+          <Search size={16} />
+          <input
+            aria-label="Search purchases"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search ID, product, size, or supplier"
+          />
+        </div>
+        <div className="date-control">
+          <select
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+            aria-label="Purchase period"
+          >
+            {[
+              'All',
+              'Today',
+              'Yesterday',
+              'This Week',
+              'This Month',
+              'This Year',
+              'Custom',
+            ].map((x) => (
+              <option key={x} value={x}>
+                {x === 'All' ? 'All dates' : x}
+              </option>
+            ))}
+          </select>
+          {period === 'Custom' && (
+            <>
+              <input
+                type="date"
+                aria-label="Start date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+              <input
+                type="date"
+                aria-label="End date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </>
+          )}
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) =>
+            setStatusFilter(e.target.value as 'All' | 'Paid' | 'Unpaid')
+          }
+          aria-label="Payment status"
+        >
+          <option value="All">All status</option>
+          <option value="Paid">Paid</option>
+          <option value="Unpaid">Unpaid</option>
+        </select>
+        <Button onClick={onNewPurchase}>
+          <Plus size={17} /> New purchase entry
+        </Button>
+      </div>
+
+      <section className="kpi-grid">
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Purchase entries</span>
+            <span className="kpi-icon">
+              <Truck size={16} />
+            </span>
+          </div>
+          <strong>{filtered.length}</strong>
+          <div className="kpi-foot">
+            <span>
+              {filtered.length - unpaidEntries.length} paid ·{' '}
+              {unpaidEntries.length} unpaid
+            </span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Total qty purchased</span>
+            <span className="kpi-icon blue">
+              <ShoppingBag size={16} />
+            </span>
+          </div>
+          <strong>{totalQty}</strong>
+          <div className="kpi-foot">
+            <span>Across {dateGroups.length} days</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Total purchase amount</span>
+            <span className="kpi-icon">
+              <Receipt size={16} />
+            </span>
+          </div>
+          <strong>{money(totalAmount)}</strong>
+          <div className="kpi-foot">
+            <span>Incl. purchase tax</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Unpaid payable</span>
+            <span className="kpi-icon amber">
+              <Clock size={16} />
+            </span>
+          </div>
+          <strong className={unpaidTotal > 0 ? 'amber' : ''}>
+            {money(unpaidTotal)}
+          </strong>
+          <div className="kpi-foot">
+            <span>{unpaidEntries.length} pending entries</span>
+          </div>
+        </div>
+      </section>
+
+      <div className="card transactions-card">
+        <div className="section-head">
+          <div>
+            <h3>Purchase Entries Table</h3>
+            <p>
+              Itemized stock inward entries ({filtered.length} shown)
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            disabled={!filtered.length}
+            onClick={() =>
+              csv(
+                filtered.map((p, idx) => {
+                  const linked = p.productId
+                    ? productById.get(p.productId)
+                    : undefined;
+                  return {
+                    slNo: idx + 1,
+                    id: p.id,
+                    date: purchaseDateKey(p.date),
+                    product: p.product,
+                    size: linked?.size ?? '',
+                    supplier: p.supplier || 'Direct / In-house',
+                    qty: Number(p.quantity) || 0,
+                    unitPrice: Number(p.price) || 0,
+                    taxPercent: Number(p.tax) || 0,
+                    totalAmount: purchaseRowTotal(p),
+                    status: p.unpaid ? 'Unpaid' : 'Paid',
+                  };
+                }),
+                'purchase-entries.csv',
+              )
+            }
+          >
+            <Download size={15} /> Export Entries
+          </Button>
+        </div>
+
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Sl No</th>
+                <th>Entry ID</th>
+                <th>Date</th>
+                <th>Product &amp; Size</th>
+                <th>Supplier</th>
+                <th>Qty</th>
+                <th>Unit Price</th>
+                <th>Tax</th>
+                <th>Total Amount</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((p, idx) => {
+                const linked = p.productId
+                  ? productById.get(p.productId)
+                  : undefined;
+                const rowAmt = purchaseRowTotal(p);
+                return (
+                  <tr key={p.id}>
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
+                    <td>
+                      <b>{p.id}</b>
+                    </td>
+                    <td>{formatPurchaseDateLabel(purchaseDateKey(p.date))}</td>
+                    <td>
+                      <b>{p.product}</b>
+                      {linked?.size &&
+                      !p.product
+                        .toLowerCase()
+                        .includes(`(${linked.size.toLowerCase()})`) ? (
+                        <small>{linked.size}</small>
+                      ) : null}
+                    </td>
+                    <td>{p.supplier || 'Direct / In-house'}</td>
+                    <td>
+                      <span className="badge stock-badge">{p.quantity}</span>
+                    </td>
+                    <td>{money(Number(p.price) || 0)}</td>
+                    <td>{Number(p.tax) || 0}%</td>
+                    <td>
+                      <b>{money(rowAmt)}</b>
+                    </td>
+                    <td>
+                      <span className={`badge ${p.unpaid ? 'amber' : ''}`}>
+                        {p.unpaid ? 'Unpaid' : 'Paid'}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="size-row-actions">
+                        <Button
+                          variant="outline"
+                          onClick={() => onTogglePaid(p)}
+                        >
+                          {p.unpaid ? 'Mark paid' : 'Mark unpaid'}
+                        </Button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete purchase ${p.id}`}
+                          onClick={() => onDeletePurchase(p)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            {filtered.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={5}>
+                    <b>All total ({filtered.length} entries)</b>
+                  </td>
+                  <td>
+                    <b>{totalQty}</b>
+                  </td>
+                  <td />
+                  <td />
+                  <td>
+                    <b>{money(totalAmount)}</b>
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+
+        <div className="mobile-cards-only">
+          {filtered.map((p, idx) => {
+            const rowAmt = purchaseRowTotal(p);
+            return (
+              <div key={p.id} className="mobile-record-card">
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <b>
+                      #{idx + 1} · {p.id}
+                    </b>
+                    <span>{p.product}</span>
+                    <span>
+                      {formatPurchaseDateLabel(purchaseDateKey(p.date))} ·{' '}
+                      {p.supplier || 'Direct / In-house'}
+                    </span>
+                  </div>
+                  <div className="mobile-record-right">
+                    <b>{money(rowAmt)}</b>
+                    <span className={`badge ${p.unpaid ? 'amber' : ''}`}>
+                      {p.unpaid ? 'Unpaid' : 'Paid'}
+                    </span>
+                  </div>
+                </div>
+                <div className="mobile-record-sub">
+                  <span>Qty: {p.quantity}</span>
+                  <span>Unit: {money(Number(p.price) || 0)}</span>
+                  <span>Tax: {Number(p.tax) || 0}%</span>
+                </div>
+                <div className="size-row-actions" style={{ marginTop: 8 }}>
+                  <Button variant="outline" onClick={() => onTogglePaid(p)}>
+                    {p.unpaid ? 'Mark paid' : 'Mark unpaid'}
+                  </Button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Delete purchase ${p.id}`}
+                    onClick={() => onDeletePurchase(p)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {!filtered.length && (
+          <div className="empty">
+            <Truck size={36} />
+            <h3>
+              {purchases.length
+                ? 'No matching purchase entries'
+                : 'Ready to restock?'}
+            </h3>
+            <p>
+              {purchases.length
+                ? 'Try clearing the search query or changing the date range.'
+                : 'Record a purchase to add multi-size inventory and track supplier payable.'}
+            </p>
+            <Button onClick={onNewPurchase}>Add purchase entry</Button>
+          </div>
+        )}
+      </div>
+
+      <div className="card transactions-card">
+        <div className="section-head">
+          <div>
+            <h3>Date-wise Purchase Report Table</h3>
+            <p>
+              Daily purchase summary across {dateGroups.length}{' '}
+              {dateGroups.length === 1 ? 'day' : 'days'} — click a date to inspect
+              size-wise entries
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            disabled={!dateGroups.length}
+            onClick={() =>
+              csv(
+                dateGroups.map((g, idx) => ({
+                  slNo: idx + 1,
+                  purchaseDate: g.dateKey,
+                  entries: g.rows.length,
+                  products: g.rows
+                    .map((r) => `${r.product} x${r.quantity}`)
+                    .join('; '),
+                  totalQty: g.totalQty,
+                  paidAmount: g.paidAmount,
+                  unpaidAmount: g.unpaidAmount,
+                  totalPurchaseAmount: g.totalAmount,
+                })),
+                'date-wise-purchase-report.csv',
+              )
+            }
+          >
+            <Download size={15} /> Export Date Report
+          </Button>
+        </div>
+
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Sl No</th>
+                <th>Purchase Date</th>
+                <th>Entries</th>
+                <th>Products &amp; Sizes</th>
+                <th>Total Qty</th>
+                <th>Paid Amount</th>
+                <th>Unpaid Amount</th>
+                <th>Total Purchase Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dateGroups.map((g, idx) => {
+                const isOpen = expandedDate === g.dateKey;
+                return (
+                  <Fragment key={g.dateKey}>
+                    <tr
+                      className={isOpen ? 'selected-group-row' : ''}
+                      onClick={() => setExpandedDate(isOpen ? null : g.dateKey)}
+                    >
+                      <td className="muted">
+                        <b>{idx + 1}</b>
+                      </td>
+                      <td>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          {isOpen ? (
+                            <ChevronDown size={15} />
+                          ) : (
+                            <ChevronRight size={15} />
+                          )}
+                          <b>{formatPurchaseDateLabel(g.dateKey)}</b>
+                        </div>
+                      </td>
+                      <td>{g.rows.length}</td>
+                      <td>
+                        <div className="size-chip-row">
+                          {g.rows.slice(0, 4).map((r) => (
+                            <span key={r.id} className="size-qty-pill">
+                              {r.product}: <b>{r.quantity}</b>
+                            </span>
+                          ))}
+                          {g.rows.length > 4 && (
+                            <span className="size-qty-pill">
+                              +{g.rows.length - 4} more
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="badge stock-badge">{g.totalQty}</span>
+                      </td>
+                      <td>{money(g.paidAmount)}</td>
+                      <td>
+                        {g.unpaidAmount > 0 ? (
+                          <span className="badge amber">
+                            {money(g.unpaidAmount)}
+                          </span>
+                        ) : (
+                          money(0)
+                        )}
+                      </td>
+                      <td>
+                        <b>{money(g.totalAmount)}</b>
+                      </td>
+                    </tr>
+                    {isOpen && (
+                      <tr className="expanded-size-row">
+                        <td colSpan={8}>
+                          <div className="size-subpanel">
+                            <div className="size-subpanel-head">
+                              <div>
+                                <h4>
+                                  {formatPurchaseDateLabel(g.dateKey)} —
+                                  Itemized Purchases
+                                </h4>
+                                <small>
+                                  {g.rows.length} entries · {g.totalQty} pcs ·{' '}
+                                  {money(g.totalAmount)}
+                                </small>
+                              </div>
+                            </div>
+                            <table className="size-subtable">
+                              <thead>
+                                <tr>
+                                  <th>Sl No</th>
+                                  <th>Entry ID</th>
+                                  <th>Product &amp; Size</th>
+                                  <th>Supplier</th>
+                                  <th>Qty</th>
+                                  <th>Unit Price</th>
+                                  <th>Tax</th>
+                                  <th>Total Amount</th>
+                                  <th>Status</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {g.rows.map((r, rIdx) => (
+                                  <tr key={r.id}>
+                                    <td className="muted">{rIdx + 1}</td>
+                                    <td>{r.id}</td>
+                                    <td>
+                                      <b>{r.product}</b>
+                                    </td>
+                                    <td>{r.supplier || 'Direct / In-house'}</td>
+                                    <td>{r.quantity}</td>
+                                    <td>{money(Number(r.price) || 0)}</td>
+                                    <td>{Number(r.tax) || 0}%</td>
+                                    <td>
+                                      <b>{money(purchaseRowTotal(r))}</b>
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={`badge ${r.unpaid ? 'amber' : ''}`}
+                                      >
+                                        {r.unpaid ? 'Unpaid' : 'Paid'}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+            {dateGroups.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={2}>
+                    <b>
+                      All total ({dateGroups.length}{' '}
+                      {dateGroups.length === 1 ? 'day' : 'days'})
+                    </b>
+                  </td>
+                  <td>
+                    <b>{filtered.length}</b>
+                  </td>
+                  <td />
+                  <td>
+                    <b>{totalQty}</b>
+                  </td>
+                  <td>
+                    <b>{money(totalAmount - unpaidTotal)}</b>
+                  </td>
+                  <td className={unpaidTotal > 0 ? 'amber' : ''}>
+                    <b>{money(unpaidTotal)}</b>
+                  </td>
+                  <td>
+                    <b>{money(totalAmount)}</b>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+
+        <div className="mobile-cards-only">
+          {dateGroups.map((g, idx) => {
+            const isOpen = expandedDate === g.dateKey;
+            return (
+              <div key={g.dateKey} className="mobile-record-card">
+                <button
+                  type="button"
+                  className="mobile-group-trigger"
+                  onClick={() => setExpandedDate(isOpen ? null : g.dateKey)}
+                >
+                  <div className="mobile-record-top">
+                    <div className="mobile-record-title">
+                      <b>
+                        #{idx + 1} · {formatPurchaseDateLabel(g.dateKey)}
+                      </b>
+                      <span>{g.rows.length} entries</span>
+                    </div>
+                    <div className="mobile-record-right">
+                      <b>{money(g.totalAmount)}</b>
+                      <span className="badge stock-badge">{g.totalQty} qty</span>
+                    </div>
+                  </div>
+                  <div className="mobile-record-sub">
+                    <span>Paid: {money(g.paidAmount)}</span>
+                    <span>Unpaid: {money(g.unpaidAmount)}</span>
+                  </div>
+                </button>
+                {isOpen && (
+                  <div className="mobile-size-breakdown">
+                    {g.rows.map((r) => (
+                      <div key={r.id} className="mobile-size-row">
+                        <div className="mobile-size-meta">
+                          <b>{r.product}</b>
+                          <small>
+                            {r.id} · Qty {r.quantity} ×{' '}
+                            {money(Number(r.price) || 0)}
+                          </small>
+                        </div>
+                        <b>{money(purchaseRowTotal(r))}</b>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {!dateGroups.length && (
+          <div className="empty">No purchase dates in this period.</div>
+        )}
+      </div>
+    </div>
   );
 }
 

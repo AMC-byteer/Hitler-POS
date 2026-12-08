@@ -31,7 +31,6 @@ import {
   LogOut,
   PanelLeftClose,
   Grid2X2,
-  List,
   Pause,
   Play,
   CheckCircle2,
@@ -67,6 +66,7 @@ import {
   saleAmounts,
   maxLineUnitDiscount,
   validateStaffDiscount,
+  groupProductsByName,
   download,
   csv,
   createAttendanceSession,
@@ -76,6 +76,7 @@ import {
   verifyStaffFaceId,
   formatRemaining,
   type Product,
+  type ProductGroup,
   type Line,
   type Sale,
   type State,
@@ -90,6 +91,8 @@ import {
   StaffMobileHome,
   StaffAttendanceView,
   ThreePriceReportTables,
+  ProductGroupTables,
+  PurchaseEntriesView,
   ProfileSection,
   STAFF_HIDDEN_PAGES,
 } from './sections';
@@ -149,7 +152,10 @@ function App() {
   const [split, setSplit] = useState('');
   const [invoice, setInvoice] = useState<Sale | null>(null);
   const [mobileCart, setMobileCart] = useState(false);
-  const [view, setView] = useState('grid');
+  const [selectedGroupKey, setSelectedGroupKey] = useState('');
+  const [billingSizeGroup, setBillingSizeGroup] = useState<ProductGroup | null>(
+    null,
+  );
   const [period, setPeriod] = useState('This Week');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -2214,42 +2220,67 @@ function App() {
                       </span>
                     </div>
                     <div className="product-grid">
-                      {filtered.map((p) => {
-                        const itemMrp = Math.max(p.mrp || p.price, p.price);
+                      {groupProductsByName(filtered).map((g) => {
+                        const single =
+                          g.variants.length === 1 ? g.variants[0] : null;
                         return (
                           <button
-                            key={p.id}
+                            key={g.key}
                             className="product-card"
-                            onClick={() => add({ ...p, mrp: itemMrp, price: itemMrp })}
-                            disabled={!p.stock}
+                            disabled={!g.totalStock}
+                            onClick={() => {
+                              if (single) {
+                                const mrp = Math.max(
+                                  single.mrp || single.price,
+                                  single.price,
+                                );
+                                add({ ...single, mrp, price: mrp });
+                              } else {
+                                setBillingSizeGroup(g);
+                              }
+                            }}
                           >
                             <div className="product-image">
                               <img
                                 loading="lazy"
-                                src={p.image}
-                                alt={p.name}
+                                src={g.image}
+                                alt={g.name}
                               />
                               <span
-                                className={`product-stock ${p.stock <= p.min ? 'low' : ''}`}
+                                className={`product-stock ${!g.totalStock || g.hasLowOrEmpty ? 'low' : ''}`}
                               >
-                                {p.stock ? `${p.stock} in stock` : 'Sold out'}
+                                {g.totalStock
+                                  ? `${g.totalStock} in stock`
+                                  : 'Sold out'}
                               </span>
                               <span className="add-product">
                                 <Plus size={19} />
                               </span>
                             </div>
                             <div className="product-info">
-                              <span>{p.brand || p.category}</span>
-                              <h3>{p.name}</h3>
+                              <span>{g.brand || g.category}</span>
+                              <h3>{g.name}</h3>
                               <p>
-                                {[p.color, p.size].filter(Boolean).join(' · ')}
+                                {single
+                                  ? [single.color, single.size]
+                                      .filter(Boolean)
+                                      .join(' · ')
+                                  : g.variants
+                                      .map((v) => `${v.size}:${v.stock}`)
+                                      .join(' · ')}
                               </p>
                               <div>
-                                <b>{money(itemMrp)}</b>
+                                <b>
+                                  {g.minMrp === g.maxMrp
+                                    ? money(g.minMrp)
+                                    : `${money(g.minMrp)}–${money(g.maxMrp)}`}
+                                </b>
                                 <small className="muted">
-                                  {p.maxDiscount !== undefined
-                                    ? `Max disc ${money(p.maxDiscount)}`
-                                    : 'MRP · No pre-discount'}
+                                  {g.variants.length > 1
+                                    ? `${g.variants.length} sizes · Tap to pick`
+                                    : single?.maxDiscount !== undefined
+                                      ? `Max disc ${money(single.maxDiscount)}`
+                                      : 'MRP · No pre-discount'}
                                 </small>
                               </div>
                             </div>
@@ -2335,7 +2366,7 @@ function App() {
                         <option key={c}>{c}</option>
                       ))}
                     </select>
-                    {page === 'Inventory' ? (
+                    {page === 'Inventory' && (
                       <select
                         aria-label="Stock status"
                         value={stockFilter}
@@ -2345,20 +2376,6 @@ function App() {
                         <option>Low stock</option>
                         <option>Out of stock</option>
                       </select>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        onClick={() =>
-                          setView(view === 'grid' ? 'list' : 'grid')
-                        }
-                      >
-                        {view === 'grid' ? (
-                          <List size={18} />
-                        ) : (
-                          <Grid2X2 size={18} />
-                        )}{' '}
-                        View
-                      </Button>
                     )}
                     <select
                       aria-label="Sort products"
@@ -2416,116 +2433,66 @@ function App() {
                       <Download size={16} /> Export
                     </Button>
                   </div>
-                  <div
-                    className={
-                      view === 'list'
-                        ? 'management-grid list-view'
-                        : 'management-grid'
+                  <ProductGroupTables
+                    mode={page === 'Inventory' ? 'Inventory' : 'Products'}
+                    groups={groupProductsByName(filtered)}
+                    selectedKey={selectedGroupKey}
+                    onSelectKey={setSelectedGroupKey}
+                    onAddSize={(sample) =>
+                      openForm('product', {
+                        name: sample.name,
+                        category: sample.category,
+                        brand: sample.brand,
+                        color: sample.color,
+                        cost: sample.cost,
+                        mrp: sample.mrp,
+                        maxDiscount: sample.maxDiscount,
+                        gst: sample.gst,
+                        min: sample.min,
+                        hsn: sample.hsn,
+                        supplier: sample.supplier,
+                        image: sample.image,
+                        size: '',
+                        stock: 10,
+                        sku: `KYN-${Date.now().toString().slice(-6)}`,
+                      })
                     }
-                  >
-                    {filtered.map((p) => (
-                      <article className="manage-product card" key={p.id}>
-                        <img loading="lazy" src={p.image} alt={p.name} />
-                        <div>
-                          <small>
-                            {[p.sku, p.brand].filter(Boolean).join(' · ')}
-                          </small>
-                          <h3>{p.name}</h3>
-                          <p>
-                            {[p.size, p.color].filter(Boolean).join(' · ')}
-                          </p>
-                          <div className="manage-price">
-                            <b>{money(p.price)}</b>
-                            <span
-                              className={`badge ${p.stock <= p.min ? 'amber' : ''}`}
-                            >
-                              {p.stock} in stock
-                            </span>
-                          </div>
-                          {p.maxDiscount !== undefined && (
-                            <small className="muted">
-                              Max discount allow: {money(p.maxDiscount)}
-                            </small>
-                          )}
-                          <div className="manage-actions">
-                            {page === 'Inventory' ? (
-                              <Button
-                                variant="outline"
-                                onClick={() => openForm('stock', p)}
-                              >
-                                <Plus size={15} /> Adjust stock
-                              </Button>
-                            ) : (
-                              <>
-                                <Button
-                                  variant="outline"
-                                  onClick={() => openForm('product', p)}
-                                >
-                                  Edit
-                                </Button>
-                                <button
-                                  className="icon-btn"
-                                  aria-label="Duplicate product"
-                                  onClick={() =>
-                                    openForm('product', {
-                                      ...p,
-                                      id: undefined,
-                                      sku: p.sku + '-COPY',
-                                    })
-                                  }
-                                >
-                                  <ClipboardList size={17} />
-                                </button>
-                                <button
-                                  className={`icon-btn ${p.stock > 0 ? 'delete-blocked' : ''}`}
-                                  aria-label={
-                                    p.stock > 0
-                                      ? `Cannot delete ${p.name} while stock is ${p.stock}`
-                                      : `Delete ${p.name}`
-                                  }
-                                  title={
-                                    p.stock > 0
-                                      ? `Stock must be 0 to delete (current: ${p.stock})`
-                                      : `Delete ${p.name}`
-                                  }
-                                  onClick={() => {
-                                    if (p.stock > 0) {
-                                      return setConfirmDialog({
-                                        title: 'Cannot delete product',
-                                        message: `${p.name} still has ${p.stock} in stock.`,
-                                        detail:
-                                          'Delete is only allowed when stock is 0. Reduce stock to 0 in Inventory first.',
-                                        tone: 'warn',
-                                      });
-                                    }
-                                    setConfirmDialog({
-                                      title: `Delete ${p.name}?`,
-                                      message:
-                                        'This product has 0 stock and will be permanently removed from your catalog.',
-                                      detail: `SKU: ${p.sku}`,
-                                      tone: 'danger',
-                                      confirmLabel: 'Delete product',
-                                      onConfirm: () => {
-                                        mutate((s) => ({
-                                          ...s,
-                                          products: s.products.filter(
-                                            (x) => x.id !== p.id,
-                                          ),
-                                        }));
-                                        notify(`${p.name} deleted`);
-                                      },
-                                    });
-                                  }}
-                                >
-                                  <Trash2 size={17} />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
+                    onAdjustStock={(p) => openForm('stock', p)}
+                    onEdit={(p) => openForm('product', p)}
+                    onDuplicate={(p) =>
+                      openForm('product', {
+                        ...p,
+                        id: undefined,
+                        sku: p.sku + '-COPY',
+                      })
+                    }
+                    onDelete={(p) => {
+                      if (p.stock > 0) {
+                        return setConfirmDialog({
+                          title: 'Cannot delete product',
+                          message: `${p.name} (${p.size}) still has ${p.stock} in stock.`,
+                          detail:
+                            'Delete is only allowed when stock is 0. Reduce stock to 0 in Inventory first.',
+                          tone: 'warn',
+                        });
+                      }
+                      setConfirmDialog({
+                        title: `Delete ${p.name} (${p.size})?`,
+                        message:
+                          'This size variant has 0 stock and will be permanently removed from your catalog.',
+                        detail: `SKU: ${p.sku}`,
+                        tone: 'danger',
+                        confirmLabel: 'Delete size',
+                        onConfirm: () => {
+                          mutate((s) => ({
+                            ...s,
+                            products: s.products.filter((x) => x.id !== p.id),
+                          }));
+                          notify(`${p.name} (${p.size}) deleted`);
+                        },
+                      });
+                    }}
+                  />
                   {page === 'Inventory' && (
                     <section className="card section-space">
                       <div className="section-head">
@@ -2902,36 +2869,48 @@ function App() {
               )}
 
               {page === 'Purchase Entries' && !isStaff && (
-                <>
-                  <Button onClick={() => openForm('purchase')}>
-                    <Plus size={18} /> New purchase entry
-                  </Button>
-                  <div className="card section-space record-list">
-                    {db.purchases.map((p) => (
-                      <div key={p.id}>
-                        <b>{p.id}</b>
-                        <span>{p.supplier}</span>
-                        <span>
-                          {p.product} × {p.quantity}
-                        </span>
-                        <b>{money(p.total)}</b>
-                      </div>
-                    ))}
-                    {!db.purchases.length && (
-                      <div className="empty">
-                        <Truck size={36} />
-                        <h3>Ready to restock?</h3>
-                        <p>
-                          Record a purchase to add inventory and keep a supplier
-                          trail.
-                        </p>
-                        <Button onClick={() => openForm('purchase')}>
-                          Add purchase entry
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </>
+                <PurchaseEntriesView
+                  products={db.products}
+                  purchases={db.purchases}
+                  period={period}
+                  setPeriod={setPeriod}
+                  startDate={startDate}
+                  setStartDate={setStartDate}
+                  endDate={endDate}
+                  setEndDate={setEndDate}
+                  dateMatches={dateMatches}
+                  onNewPurchase={() => openForm('purchase')}
+                  onTogglePaid={(pur) => {
+                    mutate((s) => ({
+                      ...s,
+                      purchases: s.purchases.map((x) =>
+                        x.id === pur.id ? { ...x, unpaid: !x.unpaid } : x,
+                      ),
+                    }));
+                    notify(
+                      pur.unpaid
+                        ? `${pur.id} marked as Paid`
+                        : `${pur.id} marked as Unpaid`,
+                    );
+                  }}
+                  onDeletePurchase={(pur) => {
+                    setConfirmDialog({
+                      title: `Delete ${pur.id}?`,
+                      message: `Remove purchase entry for ${pur.product} (${pur.quantity} pcs)?`,
+                      detail:
+                        'Stock counts remain unchanged. Adjust stock in Inventory if needed.',
+                      confirmLabel: 'Delete entry',
+                      tone: 'danger',
+                      onConfirm: () => {
+                        mutate((s) => ({
+                          ...s,
+                          purchases: s.purchases.filter((x) => x.id !== pur.id),
+                        }));
+                        notify(`Deleted ${pur.id}`);
+                      },
+                    });
+                  }}
+                />
               )}
 
               {page === 'Returns & Exchanges' && (
@@ -4282,24 +4261,49 @@ function App() {
               db={db}
               onSave={(data: any) => {
                 if (modal === 'product') {
-                  if (
-                    db.products.some(
-                      (p) => p.sku === data.sku && p.id !== edit?.id,
+                  if (data?.__multiSizes && Array.isArray(data.items)) {
+                    const items: Product[] = data.items;
+                    const dupSku = items.find((it) =>
+                      db.products.some((p) => p.sku === it.sku),
+                    );
+                    if (dupSku)
+                      return notify(`SKU ${dupSku.sku} already exists`);
+                    mutate((s) => ({
+                      ...s,
+                      categories: [
+                        ...new Set([
+                          ...(s.categories ?? []),
+                          items[0]?.category,
+                        ].filter(Boolean)),
+                      ],
+                      products: [...items, ...s.products],
+                    }));
+                    setSelectedGroupKey(
+                      items[0]?.name.trim().toLowerCase() || '',
+                    );
+                  } else {
+                    if (
+                      db.products.some(
+                        (p) => p.sku === data.sku && p.id !== edit?.id,
+                      )
                     )
-                  )
-                    return notify('This SKU already exists');
-                  mutate((s) => ({
-                    ...s,
-                    categories: [
-                      ...new Set([
-                        ...(s.categories ?? []),
-                        data.category,
-                      ].filter(Boolean)),
-                    ],
-                    products: edit?.id
-                      ? s.products.map((p) => (p.id === edit.id ? data : p))
-                      : [data, ...s.products],
-                  }));
+                      return notify('This SKU already exists');
+                    mutate((s) => ({
+                      ...s,
+                      categories: [
+                        ...new Set([
+                          ...(s.categories ?? []),
+                          data.category,
+                        ].filter(Boolean)),
+                      ],
+                      products: edit?.id
+                        ? s.products.map((p) => (p.id === edit.id ? data : p))
+                        : [data, ...s.products],
+                    }));
+                    setSelectedGroupKey(
+                      String(data.name || '').trim().toLowerCase(),
+                    );
+                  }
                 } else if (
                   modal === 'customer' ||
                   modal === 'supplier' ||
@@ -4344,12 +4348,82 @@ function App() {
                     ],
                   }));
                 } else if (modal === 'purchase') {
+                  if (data.__multiPurchase && Array.isArray(data.items)) {
+                    const baseStamp = Date.now();
+                    const newEntries = data.items.map((item: any, idx: number) => {
+                      const rowTotal =
+                        item.quantity * item.price * (1 + (item.tax || 0) / 100);
+                      return {
+                        id: `PUR-${baseStamp}-${idx + 1}`,
+                        productId: item.productId,
+                        product: item.size
+                          ? `${item.productName} (${item.size})`
+                          : item.productName,
+                        supplier: item.supplier || '',
+                        quantity: item.quantity,
+                        price: item.price,
+                        tax: item.tax || 0,
+                        amount: rowTotal,
+                        total: rowTotal,
+                        unpaid: Boolean(item.unpaid),
+                        date: item.date || new Date().toISOString(),
+                      };
+                    });
+                    const stockDeltaById = new Map<
+                      string,
+                      { qty: number; price: number }
+                    >();
+                    data.items.forEach((item: any) => {
+                      stockDeltaById.set(item.productId, {
+                        qty:
+                          (stockDeltaById.get(item.productId)?.qty ?? 0) +
+                          item.quantity,
+                        price: item.price,
+                      });
+                    });
+                    const newMovements = newEntries.map((entry: any) => ({
+                      id: crypto.randomUUID(),
+                      date: entry.date,
+                      productId: entry.productId,
+                      product: entry.product,
+                      quantity: entry.quantity,
+                      reason: entry.id,
+                    }));
+                    mutate((s) => ({
+                      ...s,
+                      purchases: [...newEntries, ...s.purchases],
+                      products: s.products.map((x) => {
+                        const delta = stockDeltaById.get(x.id);
+                        return delta
+                          ? {
+                              ...x,
+                              stock: x.stock + delta.qty,
+                              cost: delta.price,
+                            }
+                          : x;
+                      }),
+                      movements: [...newMovements, ...s.movements],
+                    }));
+                    setModal('');
+                    setEdit(null);
+                    const totalQty = data.items.reduce(
+                      (sum: number, i: any) => sum + i.quantity,
+                      0,
+                    );
+                    notify(
+                      `Added ${newEntries.length} size ${newEntries.length === 1 ? 'entry' : 'entries'} (${totalQty} pcs)`,
+                    );
+                    return;
+                  }
                   const p = db.products.find((p) => p.id === data.product)!;
+                  const entryTotal = data.quantity * data.price * (1 + data.tax / 100);
                   const entry = {
                     ...data,
                     id: 'PUR-' + Date.now(),
-                    product: p.name,
-                    total: data.quantity * data.price * (1 + data.tax / 100),
+                    productId: p.id,
+                    product: p.size ? `${p.name} (${p.size})` : p.name,
+                    amount: entryTotal,
+                    total: entryTotal,
                     date: new Date().toISOString(),
                   };
                   mutate((s) => ({
@@ -4368,6 +4442,7 @@ function App() {
                       {
                         id: crypto.randomUUID(),
                         date: entry.date,
+                        productId: p.id,
                         product: p.name,
                         quantity: data.quantity,
                         reason: entry.id,
@@ -4524,6 +4599,62 @@ function App() {
               }}
             />
           </Suspense>
+        </Modal>
+      )}
+
+      {billingSizeGroup && (
+        <Modal
+          title={`${billingSizeGroup.name} · Select Size`}
+          onClose={() => setBillingSizeGroup(null)}
+        >
+          <div className="size-picker-list">
+            <p className="muted" style={{ marginBottom: 8 }}>
+              Choose a size to add to the current bill ({billingSizeGroup.totalStock} pcs available across {billingSizeGroup.variants.length} sizes).
+            </p>
+            <table className="size-subtable">
+              <thead>
+                <tr>
+                  <th>Size</th>
+                  <th>Colour</th>
+                  <th>MRP</th>
+                  <th>Qty</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {billingSizeGroup.variants.map((v) => {
+                  const mrp = Math.max(v.mrp || v.price, v.price);
+                  return (
+                    <tr key={v.id}>
+                      <td>
+                        <b>{v.size || 'Std'}</b>
+                      </td>
+                      <td>{v.color || '—'}</td>
+                      <td>{money(mrp)}</td>
+                      <td>
+                        <span
+                          className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
+                        >
+                          {v.stock}
+                        </span>
+                      </td>
+                      <td>
+                        <Button
+                          disabled={!v.stock}
+                          onClick={() => {
+                            add({ ...v, mrp, price: mrp });
+                            setBillingSizeGroup(null);
+                          }}
+                        >
+                          <Plus size={14} /> Add
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </Modal>
       )}
 

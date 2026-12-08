@@ -93,6 +93,7 @@ import {
   StaffAttendanceView,
   ThreePriceReportTables,
   ProductGroupTables,
+  ProductVerifiedView,
   PurchaseEntriesView,
   ProfileSection,
   STAFF_HIDDEN_PAGES,
@@ -117,6 +118,7 @@ const nav = [
   ['Purchase Entries', ClipboardList],
   ['Sales History', Receipt],
   ['Inventory', Boxes],
+  ['Product Verified', ShieldCheck],
   ['QR Labels', QrCode],
   ['Customers', Users],
   ['Suppliers', Truck],
@@ -1623,7 +1625,7 @@ function App() {
             WORKSPACE
           </span>
           <nav>
-            {nav.slice(0, 10).map(([n, Icon]) => (
+            {nav.slice(0, 11).map(([n, Icon]) => (
               <button
                 key={n}
                 className={page === n ? 'active' : ''}
@@ -1636,7 +1638,7 @@ function App() {
               </button>
             ))}
             <span className="nav-caption">BUSINESS & TEAM</span>
-            {nav.slice(10).map(([n, Icon]) => (
+            {nav.slice(11).map(([n, Icon]) => (
               <button
                 key={n}
                 className={page === n ? 'active' : ''}
@@ -1831,7 +1833,9 @@ function App() {
                         ? `Welcome back, ${(currentOwner?.name ?? 'Alex').split(' ')[0]}. Here’s how your store is doing ${period.toLowerCase()}.`
                         : page === 'New Billing'
                           ? 'Every item tracks MRP, Discount, and Discount After Sale Amount.'
-                          : `Manage your ${page.toLowerCase()} in one place.`}
+                          : page === 'Product Verified'
+                            ? 'Daily night individual sale cross-check & rack stock verification.'
+                            : `Manage your ${page.toLowerCase()} in one place.`}
                     </p>
                   </div>
                   <div className="heading-actions">
@@ -3022,6 +3026,18 @@ function App() {
                     </div>
                   </section>
                 </>
+              )}
+
+              {page === 'Product Verified' && !isStaff && (
+                <ProductVerifiedView
+                  ownerId={activeOwnerId}
+                  ownerName={currentOwner?.name ?? 'Store Owner'}
+                  products={db.products}
+                  sales={db.sales}
+                  purchases={db.purchases}
+                  returns={db.returns}
+                  onNotify={notify}
+                />
               )}
 
               {page === 'Reports' && !isStaff && (

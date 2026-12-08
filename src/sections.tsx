@@ -1,10 +1,14 @@
 import { Fragment, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Boxes,
   Camera,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   ClipboardList,
   Clock,
   Download,
@@ -3781,9 +3785,905 @@ export function PurchaseEntriesView({
   );
 }
 
+export type ProductVerifyEntry = {
+  physicalCount?: number;
+  verified?: boolean;
+  note?: string;
+  updatedAt?: string;
+};
+
+export type ProductVerifySignOff = {
+  dateKey: string;
+  completedAt: string;
+  completedBy: string;
+  totalItems: number;
+  verifiedItems: number;
+  soldItemsCount: number;
+  soldQtyTotal: number;
+  expectedStockTotal: number;
+  physicalCountTotal: number;
+  missingQtyTotal: number;
+};
+
+type VerificationPersist = {
+  entriesByDate: Record<string, Record<string, ProductVerifyEntry>>;
+  signOffsByDate: Record<string, ProductVerifySignOff>;
+};
+
+function readVerificationPersist(storageKey: string): VerificationPersist {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return { entriesByDate: {}, signOffsByDate: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      entriesByDate: parsed?.entriesByDate ?? {},
+      signOffsByDate: parsed?.signOffsByDate ?? {},
+    };
+  } catch {
+    return { entriesByDate: {}, signOffsByDate: {} };
+  }
+}
+
+export function ProductVerifiedView({
+  ownerId,
+  ownerName,
+  products,
+  sales,
+  purchases,
+  returns,
+  onNotify,
+}: {
+  ownerId: string;
+  ownerName: string;
+  products: Product[];
+  sales: Sale[];
+  purchases: PurchaseRecord[];
+  returns: State['returns'];
+  onNotify: (msg: string) => void;
+}) {
+  const todayKey = purchaseDateKey(new Date().toISOString());
+  const storageKey = `kyntrix-product-verified-v1-${ownerId || 'local'}`;
+  const [store, setStore] = useState<VerificationPersist>(() =>
+    readVerificationPersist(storageKey),
+  );
+  const [checkDate, setCheckDate] = useState(todayKey);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All categories');
+  const [rowFilter, setRowFilter] = useState<
+    'all' | 'sold' | 'pending' | 'verified' | 'missing'
+  >('all');
+
+  useEffect(() => {
+    setStore(readVerificationPersist(storageKey));
+  }, [storageKey]);
+
+  const updateStore = (
+    updater: (prev: VerificationPersist) => VerificationPersist,
+  ) => {
+    setStore((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage quota failure
+      }
+      return next;
+    });
+  };
+
+  const yesterdayKey = purchaseDateKey(
+    new Date(Date.now() - 86400000).toISOString(),
+  );
+
+  const dayEntries = store.entriesByDate[checkDate] ?? {};
+  const daySignOff = store.signOffsByDate[checkDate];
+  const latestSignOff = Object.values(store.signOffsByDate).sort((a, b) =>
+    b.completedAt.localeCompare(a.completedAt),
+  )[0];
+
+  const categories = [
+    'All categories',
+    ...new Set(products.map((p) => p.category).filter(Boolean)),
+  ];
+
+  const rows = products.map((p) => {
+    let soldOnDate = 0;
+    let soldAfterDate = 0;
+    const saleRefs: string[] = [];
+
+    for (const s of sales) {
+      const sKey = purchaseDateKey(s.date);
+      for (const l of s.items) {
+        if (l.product.id !== p.id) continue;
+        if (sKey === checkDate) {
+          soldOnDate += l.qty;
+          saleRefs.push(`${s.id} (×${l.qty}${s.cashier ? ` · ${s.cashier}` : ''})`);
+        } else if (sKey > checkDate) {
+          soldAfterDate += l.qty;
+        }
+      }
+    }
+
+    let returnedOnDate = 0;
+    let returnedAfterDate = 0;
+    for (const r of returns) {
+      if (r.productId !== p.id || r.sellable === false) continue;
+      const rKey = purchaseDateKey(r.date);
+      if (rKey === checkDate) returnedOnDate += Number(r.qty) || 0;
+      else if (rKey > checkDate) returnedAfterDate += Number(r.qty) || 0;
+    }
+
+    let purchasedOnDate = 0;
+    let purchasedAfterDate = 0;
+    for (const pur of purchases) {
+      if (pur.productId !== p.id) continue;
+      const pKey = purchaseDateKey(pur.date);
+      if (pKey === checkDate) purchasedOnDate += Number(pur.quantity) || 0;
+      else if (pKey > checkDate) purchasedAfterDate += Number(pur.quantity) || 0;
+    }
+
+    const expectedStock = Math.max(
+      0,
+      p.stock + soldAfterDate - returnedAfterDate - purchasedAfterDate,
+    );
+    const openingStock = Math.max(
+      0,
+      expectedStock + soldOnDate - returnedOnDate - purchasedOnDate,
+    );
+    const saved = dayEntries[p.id] ?? {};
+    const hasCount =
+      saved.physicalCount !== undefined && Number.isFinite(saved.physicalCount);
+    const physicalCount = hasCount ? Number(saved.physicalCount) : undefined;
+    const diff =
+      physicalCount !== undefined ? physicalCount - expectedStock : undefined;
+    const isVerified = Boolean(saved.verified);
+    const isMissing = diff !== undefined && diff < 0;
+    const isMismatch = diff !== undefined && diff !== 0;
+
+    return {
+      product: p,
+      openingStock,
+      purchasedOnDate,
+      soldOnDate,
+      returnedOnDate,
+      expectedStock,
+      saleRefs,
+      saved,
+      physicalCount,
+      diff,
+      isVerified,
+      isMissing,
+      isMismatch,
+    };
+  });
+
+  const sortedRows = [...rows].sort(
+    (a, b) =>
+      b.soldOnDate - a.soldOnDate ||
+      a.product.name.localeCompare(b.product.name) ||
+      a.product.size.localeCompare(b.product.size),
+  );
+
+  const filteredRows = sortedRows.filter((r) => {
+    if (
+      categoryFilter !== 'All categories' &&
+      r.product.category !== categoryFilter
+    ) {
+      return false;
+    }
+    if (rowFilter === 'sold' && r.soldOnDate <= 0) return false;
+    if (rowFilter === 'pending' && (r.isVerified || r.isMismatch)) return false;
+    if (rowFilter === 'verified' && !r.isVerified) return false;
+    if (rowFilter === 'missing' && !r.isMismatch) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return `${r.product.name} ${r.product.size} ${r.product.sku} ${r.product.color} ${r.product.category}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const totalProductsCount = rows.length;
+  const soldRowsCount = rows.filter((r) => r.soldOnDate > 0).length;
+  const totalSoldQty = rows.reduce((s, r) => s + r.soldOnDate, 0);
+  const totalOpeningQty = rows.reduce((s, r) => s + r.openingStock, 0);
+  const totalExpectedQty = rows.reduce((s, r) => s + r.expectedStock, 0);
+  const verifiedRowsCount = rows.filter((r) => r.isVerified).length;
+  const countedOrExpectedTotal = rows.reduce(
+    (s, r) => s + (r.physicalCount ?? r.expectedStock),
+    0,
+  );
+  const totalMissingPcs = rows.reduce(
+    (s, r) => s + (r.diff !== undefined && r.diff < 0 ? Math.abs(r.diff) : 0),
+    0,
+  );
+  const missingItemsCount = rows.filter((r) => r.isMissing).length;
+
+  const setVariantEntry = (
+    productId: string,
+    patch: Partial<ProductVerifyEntry>,
+  ) => {
+    updateStore((prev) => {
+      const dateMap = prev.entriesByDate[checkDate] ?? {};
+      const existing = dateMap[productId] ?? {};
+      return {
+        ...prev,
+        entriesByDate: {
+          ...prev.entriesByDate,
+          [checkDate]: {
+            ...dateMap,
+            [productId]: {
+              ...existing,
+              ...patch,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        },
+      };
+    });
+  };
+
+  const handleMarkNightDone = () => {
+    const confirmedMap: Record<string, ProductVerifyEntry> = { ...dayEntries };
+    rows.forEach((r) => {
+      const cur = confirmedMap[r.product.id] ?? {};
+      const phys =
+        cur.physicalCount !== undefined ? cur.physicalCount : r.expectedStock;
+      confirmedMap[r.product.id] = {
+        ...cur,
+        physicalCount: phys,
+        verified: phys === r.expectedStock ? true : Boolean(cur.verified),
+        updatedAt: cur.updatedAt || new Date().toISOString(),
+      };
+    });
+    const signOff: ProductVerifySignOff = {
+      dateKey: checkDate,
+      completedAt: new Date().toISOString(),
+      completedBy: ownerName || 'Store Owner',
+      totalItems: rows.length,
+      verifiedItems: Object.values(confirmedMap).filter((e) => e.verified).length,
+      soldItemsCount: soldRowsCount,
+      soldQtyTotal: totalSoldQty,
+      expectedStockTotal: totalExpectedQty,
+      physicalCountTotal: Object.entries(confirmedMap).reduce(
+        (sum, [, e]) => sum + (Number(e.physicalCount) || 0),
+        0,
+      ),
+      missingQtyTotal: rows.reduce((sum, r) => {
+        const phys =
+          confirmedMap[r.product.id]?.physicalCount ?? r.expectedStock;
+        return sum + (phys < r.expectedStock ? r.expectedStock - phys : 0);
+      }, 0),
+    };
+    updateStore((prev) => ({
+      ...prev,
+      entriesByDate: { ...prev.entriesByDate, [checkDate]: confirmedMap },
+      signOffsByDate: { ...prev.signOffsByDate, [checkDate]: signOff },
+    }));
+    onNotify(
+      `Night cross-check completed for ${formatPurchaseDateLabel(checkDate)}`,
+    );
+  };
+
+  const signOffHistory = Object.values(store.signOffsByDate).sort((a, b) =>
+    b.dateKey.localeCompare(a.dateKey),
+  );
+
+  return (
+    <div className="purchase-entries-stack">
+      <div className="welcome-strip verify-banner">
+        <div className="live-icon">
+          <ClipboardCheck size={20} />
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <b>
+            Daily Night Stock Cross-Check —{' '}
+            {formatPurchaseDateLabel(checkDate)}
+          </b>
+          <p>
+            {daySignOff
+              ? `Last verified by ${daySignOff.completedBy} at ${new Date(daySignOff.completedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} · ${daySignOff.verifiedItems}/${daySignOff.totalItems} verified · Missing: ${daySignOff.missingQtyTotal} pcs`
+              : latestSignOff
+                ? `Last night cross-check done: ${formatPurchaseDateLabel(latestSignOff.dateKey)} at ${new Date(latestSignOff.completedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} (${latestSignOff.verifiedItems}/${latestSignOff.totalItems} verified)`
+                : 'Cross-check today’s individual sales vs physical rack stock before closing to prevent missing items or theft.'}
+          </p>
+        </div>
+        <div className="verify-banner-actions">
+          <Button disabled={!rows.length} onClick={handleMarkNightDone}>
+            <Check size={16} />{' '}
+            {daySignOff ? 'Re-confirm Night Done' : 'Mark Night Check Done'}
+          </Button>
+        </div>
+      </div>
+
+      <div className="card toolbar">
+        <div className="search-box">
+          <Search size={16} />
+          <input
+            aria-label="Search products for verification"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search product, size (M, L), SKU, or colour"
+          />
+        </div>
+        <div className="period-pills">
+          <button
+            type="button"
+            className={checkDate === todayKey ? 'active' : ''}
+            onClick={() => setCheckDate(todayKey)}
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            className={checkDate === yesterdayKey ? 'active' : ''}
+            onClick={() => setCheckDate(yesterdayKey)}
+          >
+            Yesterday
+          </button>
+        </div>
+        <div className="date-control">
+          <input
+            type="date"
+            aria-label="Verification date"
+            value={checkDate}
+            onChange={(e) => setCheckDate(e.target.value || todayKey)}
+          />
+        </div>
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          aria-label="Filter category"
+        >
+          {categories.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      </div>
+
+      <section className="kpi-grid">
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Verified progress</span>
+            <span className="kpi-icon">
+              <ShieldCheck size={16} />
+            </span>
+          </div>
+          <strong>
+            {verifiedRowsCount} / {totalProductsCount}
+          </strong>
+          <div className="kpi-foot">
+            <span>
+              {totalProductsCount - verifiedRowsCount} pending cross-check
+            </span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Today individual sales</span>
+            <span className="kpi-icon blue">
+              <ShoppingBag size={16} />
+            </span>
+          </div>
+          <strong>{totalSoldQty} pcs</strong>
+          <div className="kpi-foot">
+            <span>Across {soldRowsCount} product sizes</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Expected shop stock</span>
+            <span className="kpi-icon">
+              <Boxes size={16} />
+            </span>
+          </div>
+          <strong>{totalExpectedQty} pcs</strong>
+          <div className="kpi-foot">
+            <span>
+              Opening {totalOpeningQty} − Sold {totalSoldQty}
+            </span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Missing / mismatch</span>
+            <span className="kpi-icon amber">
+              <AlertTriangle size={16} />
+            </span>
+          </div>
+          <strong className={totalMissingPcs > 0 ? 'amber' : 'green'}>
+            {totalMissingPcs} pcs
+          </strong>
+          <div className="kpi-foot">
+            <span>
+              {missingItemsCount > 0
+                ? `${missingItemsCount} sizes short on rack`
+                : 'Zero missing reported'}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <div className="card transactions-card">
+        <div className="section-head">
+          <div>
+            <h3>Individual Product &amp; Size Daily Sale Cross-Check</h3>
+            <p>
+              Shows stock before {formatPurchaseDateLabel(checkDate)}, sales on{' '}
+              {formatPurchaseDateLabel(checkDate)}, expected remaining rack stock,
+              and physical verification count.
+            </p>
+          </div>
+          <div className="verify-head-actions">
+            <Button
+              variant="outline"
+              disabled={!filteredRows.length}
+              onClick={() =>
+                csv(
+                  filteredRows.map((r, idx) => ({
+                    slNo: idx + 1,
+                    date: checkDate,
+                    product: r.product.name,
+                    size: r.product.size,
+                    sku: r.product.sku,
+                    openingQty: r.openingStock,
+                    purchasedOnDate: r.purchasedOnDate,
+                    daySaleQty: r.soldOnDate,
+                    expectedRackQty: r.expectedStock,
+                    physicalCount: r.physicalCount ?? r.expectedStock,
+                    variance: r.diff ?? 0,
+                    status: r.isMissing
+                      ? 'Missing'
+                      : r.isVerified
+                        ? 'Verified'
+                        : 'Pending',
+                  })),
+                  `product-verified-${checkDate}.csv`,
+                )
+              }
+            >
+              <Download size={15} /> Export Audit CSV
+            </Button>
+          </div>
+        </div>
+
+        <div className="verify-filter-pills">
+          {(
+            [
+              ['all', `All (${rows.length})`],
+              ['sold', `Sold Today (${soldRowsCount})`],
+              [
+                'pending',
+                `Pending (${rows.filter((r) => !r.isVerified && !r.isMismatch).length})`,
+              ],
+              ['verified', `Verified ✓ (${verifiedRowsCount})`],
+              [
+                'missing',
+                `Missing / Diff (${rows.filter((r) => r.isMismatch).length})`,
+              ],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={rowFilter === key ? 'active' : ''}
+              onClick={() => setRowFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Sl No</th>
+                <th>Product</th>
+                <th>Size</th>
+                <th>Opening / Total</th>
+                <th>Today Sale</th>
+                <th>Expected Stock</th>
+                <th>Physical Count</th>
+                <th>Variance / Status</th>
+                <th>Verify</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRows.map((r, idx) => {
+                const p = r.product;
+                const badgeStatus = r.isMissing
+                  ? `Missing ${Math.abs(r.diff!)}`
+                  : r.diff !== undefined && r.diff > 0
+                    ? `Extra +${r.diff}`
+                    : r.isVerified
+                      ? 'Verified ✓'
+                      : 'Pending';
+                return (
+                  <tr
+                    key={p.id}
+                    className={
+                      r.isMissing
+                        ? 'verify-row-missing'
+                        : r.isVerified
+                          ? 'verify-row-done'
+                          : ''
+                    }
+                  >
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
+                    <td>
+                      <b>{p.name}</b>
+                      <small>
+                        {p.sku}
+                        {p.color ? ` · ${p.color}` : ''} · {p.category}
+                      </small>
+                      {r.saleRefs.length > 0 && (
+                        <small className="green">
+                          Sold: {r.saleRefs.slice(0, 2).join(', ')}
+                          {r.saleRefs.length > 2
+                            ? ` +${r.saleRefs.length - 2} more`
+                            : ''}
+                        </small>
+                      )}
+                    </td>
+                    <td>
+                      <span className="size-badge">{p.size || 'Std'}</span>
+                    </td>
+                    <td>
+                      <b>{r.openingStock}</b>
+                      {r.purchasedOnDate > 0 && (
+                        <small className="green">
+                          +{r.purchasedOnDate} purchased
+                        </small>
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`badge stock-badge ${r.soldOnDate > 0 ? '' : 'neutral'}`}
+                      >
+                        {r.soldOnDate}
+                      </span>
+                    </td>
+                    <td>
+                      <span
+                        className={`badge stock-badge ${r.expectedStock <= p.min ? 'amber' : ''}`}
+                      >
+                        {r.expectedStock}
+                      </span>
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        className={`verify-count-input ${r.isMissing ? 'input-limit-error' : ''}`}
+                        aria-label={`Physical count for ${p.name} ${p.size}`}
+                        placeholder={String(r.expectedStock)}
+                        value={
+                          r.physicalCount !== undefined
+                            ? String(r.physicalCount)
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            setVariantEntry(p.id, {
+                              physicalCount: undefined,
+                              verified: false,
+                            });
+                            return;
+                          }
+                          const cnt = Math.max(0, Math.floor(Number(raw) || 0));
+                          setVariantEntry(p.id, {
+                            physicalCount: cnt,
+                            verified: cnt === r.expectedStock,
+                          });
+                        }}
+                      />
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${
+                          r.isMissing
+                            ? 'danger-badge'
+                            : r.diff !== undefined && r.diff > 0
+                              ? 'amber'
+                              : r.isVerified
+                                ? ''
+                                : 'neutral'
+                        }`}
+                      >
+                        {badgeStatus}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="size-row-actions">
+                        <Button
+                          variant={r.isVerified ? 'default' : 'outline'}
+                          onClick={() => {
+                            if (r.isVerified) {
+                              setVariantEntry(p.id, { verified: false });
+                            } else {
+                              setVariantEntry(p.id, {
+                                physicalCount:
+                                  r.physicalCount ?? r.expectedStock,
+                                verified: true,
+                              });
+                            }
+                          }}
+                        >
+                          <Check size={13} />{' '}
+                          {r.isVerified ? 'Verified' : 'Verify'}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            {filteredRows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>
+                    <b>All total ({filteredRows.length} items)</b>
+                  </td>
+                  <td>
+                    <b>{filteredRows.reduce((s, r) => s + r.openingStock, 0)}</b>
+                  </td>
+                  <td>
+                    <b>{filteredRows.reduce((s, r) => s + r.soldOnDate, 0)}</b>
+                  </td>
+                  <td>
+                    <b>{filteredRows.reduce((s, r) => s + r.expectedStock, 0)}</b>
+                  </td>
+                  <td>
+                    <b>
+                      {filteredRows.reduce(
+                        (s, r) => s + (r.physicalCount ?? r.expectedStock),
+                        0,
+                      )}
+                    </b>
+                  </td>
+                  <td className={totalMissingPcs > 0 ? 'amber' : 'green'}>
+                    <b>
+                      {totalMissingPcs > 0
+                        ? `-${totalMissingPcs} missing`
+                        : countedOrExpectedTotal === totalExpectedQty
+                          ? 'All Matched'
+                          : ''}
+                    </b>
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+
+        <div className="mobile-cards-only">
+          {filteredRows.map((r, idx) => {
+            const p = r.product;
+            return (
+              <div
+                key={p.id}
+                className={`mobile-record-card ${r.isMissing ? 'verify-row-missing' : ''}`}
+              >
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <b>
+                        #{idx + 1} · {p.name}
+                      </b>
+                      <span className="size-badge">{p.size || 'Std'}</span>
+                    </div>
+                    <span>
+                      {p.sku} · Opening {r.openingStock} · Today Sale{' '}
+                      {r.soldOnDate}
+                    </span>
+                  </div>
+                  <div className="mobile-record-right">
+                    <span
+                      className={`badge stock-badge ${r.expectedStock <= p.min ? 'amber' : ''}`}
+                    >
+                      Exp: {r.expectedStock}
+                    </span>
+                    <span
+                      className={`badge ${
+                        r.isMissing
+                          ? 'danger-badge'
+                          : r.isVerified
+                            ? ''
+                            : 'neutral'
+                      }`}
+                    >
+                      {r.isMissing
+                        ? `Missing ${Math.abs(r.diff!)}`
+                        : r.isVerified
+                          ? 'Verified ✓'
+                          : 'Pending'}
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className="size-row-actions"
+                  style={{ marginTop: 10, justifyContent: 'space-between' }}
+                >
+                  <label className="check-label" style={{ gap: 6 }}>
+                    <span>Physical:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      className="verify-count-input"
+                      placeholder={String(r.expectedStock)}
+                      value={
+                        r.physicalCount !== undefined
+                          ? String(r.physicalCount)
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setVariantEntry(p.id, {
+                            physicalCount: undefined,
+                            verified: false,
+                          });
+                          return;
+                        }
+                        const cnt = Math.max(0, Math.floor(Number(raw) || 0));
+                        setVariantEntry(p.id, {
+                          physicalCount: cnt,
+                          verified: cnt === r.expectedStock,
+                        });
+                      }}
+                    />
+                  </label>
+                  <Button
+                    variant={r.isVerified ? 'default' : 'outline'}
+                    onClick={() =>
+                      setVariantEntry(p.id, {
+                        physicalCount: r.isVerified
+                          ? r.physicalCount
+                          : (r.physicalCount ?? r.expectedStock),
+                        verified: !r.isVerified,
+                      })
+                    }
+                  >
+                    <Check size={14} /> {r.isVerified ? 'Verified' : 'Verify'}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {!filteredRows.length && (
+          <div className="empty">
+            <Boxes size={36} />
+            <h3>No products match this verification filter</h3>
+            <p>
+              Try switching to “All” or clearing the search/category filter.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {signOffHistory.length > 0 && (
+        <div className="card transactions-card">
+          <div className="section-head">
+            <div>
+              <h3>Night Cross-Check History (Last Done Log)</h3>
+              <p>Saved end-of-day stock verification sign-offs</p>
+            </div>
+          </div>
+          <div className="table-wrap desktop-table-only">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sl No</th>
+                  <th>Audit Date</th>
+                  <th>Verified At</th>
+                  <th>Verified By</th>
+                  <th>Items Checked</th>
+                  <th>Day Sales</th>
+                  <th>Expected Stock</th>
+                  <th>Physical Count</th>
+                  <th>Missing Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {signOffHistory.slice(0, 14).map((log, idx) => (
+                  <tr
+                    key={log.dateKey}
+                    onClick={() => setCheckDate(log.dateKey)}
+                  >
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
+                    <td>
+                      <b>{formatPurchaseDateLabel(log.dateKey)}</b>
+                    </td>
+                    <td>
+                      {new Date(log.completedAt).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td>{log.completedBy}</td>
+                    <td>
+                      <span className="badge">
+                        {log.verifiedItems} / {log.totalItems} verified
+                      </span>
+                    </td>
+                    <td>{log.soldQtyTotal} pcs</td>
+                    <td>{log.expectedStockTotal} pcs</td>
+                    <td>{log.physicalCountTotal} pcs</td>
+                    <td>
+                      <span
+                        className={`badge ${log.missingQtyTotal > 0 ? 'danger-badge' : ''}`}
+                      >
+                        {log.missingQtyTotal > 0
+                          ? `${log.missingQtyTotal} missing`
+                          : '0 missing ✓'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mobile-cards-only">
+            {signOffHistory.slice(0, 10).map((log, idx) => (
+              <div key={log.dateKey} className="mobile-record-card">
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <b>
+                      #{idx + 1} · {formatPurchaseDateLabel(log.dateKey)}
+                    </b>
+                    <span>
+                      {new Date(log.completedAt).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}{' '}
+                      · {log.completedBy}
+                    </span>
+                  </div>
+                  <span
+                    className={`badge ${log.missingQtyTotal > 0 ? 'danger-badge' : ''}`}
+                  >
+                    {log.missingQtyTotal > 0
+                      ? `${log.missingQtyTotal} missing`
+                      : '0 missing ✓'}
+                  </span>
+                </div>
+                <div className="mobile-record-sub">
+                  <span>
+                    Checked {log.verifiedItems}/{log.totalItems}
+                  </span>
+                  <span>Sold {log.soldQtyTotal} pcs</span>
+                  <span>Count {log.physicalCountTotal} pcs</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const STAFF_HIDDEN_PAGES = new Set([
   'Products',
   'Inventory',
+  'Product Verified',
   'QR Labels',
   'Suppliers',
   'Purchase Entries',

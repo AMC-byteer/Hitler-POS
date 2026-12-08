@@ -1,0 +1,26 @@
+# Hitler Mens Wear POS - Android APK
+
+Android application for https://hitler-pos.vercel.app/. Version 1.0.1 bundles the corrected web client and serves it under the existing HTTPS origin, with the same configured Supabase project and authenticated Owner access. No database is copied into the APK. This avoids relying on the older website client or a stale service-worker cache. Later frontend changes require an APK rebuild; cloud records still come directly from Supabase. The live Vercel website has not been redeployed by this change.
+
+## Install
+
+Copy `output/android/Hitler-Mens-Wear-POS-v1.0.1.apk` to an Android phone, open it, and permit installation from that file source if Android asks. Install over version 1.0.0 without uninstalling: the package and signing certificate are unchanged and versionCode is increased to 2. Android 8.0 or newer is required. Open **Hitler Mens Wear POS**, connect to the internet, and sign in using the same Owner account as the website. App storage is separate from Chrome; existing browser-local records do not automatically migrate. A visible cloud-loading/error banner explains failed requests; use Retry cloud load or sign out/in for an expired session. Automatic uploads stay paused after a failed/partial load.
+
+## Android integration
+
+- HTTPS-only in-app navigation restricted to the exact hosted POS origin.
+- Camera access requested only when the site starts its scanner, and only after Android runtime permission.
+- File picker for product photographs and backup imports.
+- Blob/data downloads such as invoice PDFs and CSV/JSON exports use Android's Save document dialog (20 MB limit).
+- `window.print()` opens the Android print dialog, including Save as PDF when supported.
+- External HTTPS, telephone, email, and UPI links launch a compatible external app after a user tap.
+- Back navigation, persistent website storage, loading indicator, and retry screen.
+- No backend secrets, passwords, payment keys, or broad storage permissions are bundled.
+
+The shell does not add native face recognition or passkey support; browser-only WebAuthn features may need a separate native integration. Sharing uses whatever web fallback the site provides. Camera scanning, downloaded files, UPI apps, and printer hardware should be checked on the shop's actual phone. A site-origin change requires rebuilding. The APK is for direct installation; this is not a Play Store submission or an Android App Bundle.
+
+## Build and signing
+
+Run `npm run build`, then `python android-apk/build_apk.py` with Android SDK build-tools 36.0.0, platform android-35, and Android Studio's JBR installed. Override `ANDROID_HOME` and `JAVA_HOME` if needed. Only public VITE Supabase configuration belongs in the client build; never use a service-role key. No Gradle dependency download is used.
+
+The release signing key and its password are in `android-apk/private/`, excluded from Git and source exports. Back up that folder privately. Future APK updates must use the same package ID and signing key with an increased versionCode. Do not send the signing folder to customers or commit it to a repository. The APK itself contains only the public signing certificate.

@@ -332,3 +332,18 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 .cart-panel .cart-actions{margin-top:10px}
 .cart-panel .cart-actions .btn{min-height:38px;padding:8px 12px}
 .cart-panel .secure-note{margin-top:7px}
+
+/* 5-card Dashboard KPI layout with Purchase amount first */
+.kpi-grid.five{grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.kpi-grid.five .kpi{padding:16px}
+.kpi-grid.five .kpi>strong{font-size:23px}
+.kpi-grid.five .spark{width:50px;right:12px;bottom:18px}
+@media (max-width:1380px){
+  .kpi-grid.five{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:767px){
+  .kpi-grid.five{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .kpi-grid.five .kpi{padding:14px 13px}
+  .kpi-grid.five .kpi>strong{font-size:21px}
+}
+.cloud-error{border:1px solid #efb8b8;background:#fff2f2;color:#8e2424;border-radius:12px;padding:18px;margin:0 0 20px;overflow-wrap:anywhere}.cloud-error p{font-size:13px;margin:9px 0}.cloud-error .btn{margin-top:9px}[data-theme=dark] .cloud-error{background:#3c2222;color:#ffd5d5;border-color:#784343}

@@ -1,0 +1,4 @@
+build/
+private/
+*.p12
+*.jks

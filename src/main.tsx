@@ -100,6 +100,7 @@ import {
   testSupabaseConnection,
 } from './lib/supabase';
 import './style.css';
+import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
 
 const RecordForm = lazy(() =>
   import('./forms').then((m) => ({ default: m.RecordForm })),
@@ -203,13 +204,21 @@ function App() {
   const cameraIndex = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const checkoutLock = useRef(false);
-  const skipNextPushRef = useRef(false);
+  const cloudSession = useRef(new CloudSession());
+  const lastCloudSnapshot = useRef('');
+  const [cloudStatus, setCloudStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [cloudError, setCloudError] = useState('');
 
   const notify = (s: string) => setToast(s);
   const mutate = (fn: (s: State) => State) => setDb((s) => fn(s));
 
   async function pullFromSupabase(ownerId: string, token: string) {
-    const remote = await loadStoreFromSupabase(ownerId, token);
+    const request = cloudSession.current.begin(ownerId, token);
+    setCloudStatus('loading');
+    setCloudError('');
+    try {
+    const { loadWarnings, ...remote } = await loadStoreFromSupabase(ownerId, token);
+    if (!cloudSession.current.isCurrent(request)) return false;
     const hasRemoteData = Boolean(
       remote.products?.length ||
         remote.staff?.length ||
@@ -220,9 +229,9 @@ function App() {
         remote.purchases?.length ||
         remote.returns?.length,
     );
-    if (hasRemoteData || remote.settings) {
-      skipNextPushRef.current = true;
-      setDb((prev) => ({
+    {
+      setDb((prev) => {
+        const next = {
         ...prev,
         ...remote,
         products: remote.products?.length ? remote.products : prev.products,
@@ -240,9 +249,25 @@ function App() {
         held: remote.held?.length ? remote.held : prev.held,
         settings: remote.settings ?? prev.settings,
         sequence: remote.sequence ?? prev.sequence,
-      }));
+        };
+        lastCloudSnapshot.current = JSON.stringify(next);
+        return next;
+      });
     }
+    // Display available tables, but never upload a partial or failed cloud snapshot.
+    if (loadWarnings?.length) throw new Error(loadWarnings.join('\n'));
+    // Even an intentionally empty cloud is a completed read, never an error fallback.
+    cloudSession.current.finish(request);
+    setCloudStatus('ready');
     return hasRemoteData;
+    } catch (error) {
+      cloudSession.current.fail(request);
+      if (cloudSession.current.isCurrent(request)) {
+        setCloudStatus('error');
+        setCloudError(cloudErrorMessage(error));
+      }
+      throw error;
+    }
   }
 
   const isStaff = role === 'Staff';
@@ -276,23 +301,35 @@ function App() {
 
   // Background sync to Supabase when authenticated
   useEffect(() => {
-    if (!logged || !sbToken || !activeOwnerId || !isSupabaseConfigured()) return;
-    if (skipNextPushRef.current) {
-      skipNextPushRef.current = false;
-      return;
-    }
+    if (!logged || cloudStatus !== 'ready' || !cloudSession.current.canPush(activeOwnerId, sbToken) || !isSupabaseConfigured()) return;
+    const snapshot = JSON.stringify(db);
+    if (snapshot === lastCloudSnapshot.current) return;
     const timer = setTimeout(() => {
-      syncSnapshotToSupabase(activeOwnerId, db, sbToken).catch(() => {});
+      if (!cloudSession.current.canPush(activeOwnerId, sbToken)) return;
+      const generation = cloudSession.current.generation;
+      syncSnapshotToSupabase(activeOwnerId, db, sbToken).then(() => {
+        if (cloudSession.current.isCurrent(generation)) lastCloudSnapshot.current = snapshot;
+      }).catch((error) => {
+        cloudSession.current.fail(generation);
+        if (cloudSession.current.isCurrent(generation)) {
+          setCloudStatus('error');
+          setCloudError(cloudErrorMessage(error));
+        }
+      });
     }, 900);
     return () => clearTimeout(timer);
-  }, [db, logged, sbToken, activeOwnerId]);
+  }, [db, logged, sbToken, activeOwnerId, cloudStatus]);
 
-  // Auto-pull latest Supabase records on startup if already signed in
+  // Load cloud data on every authenticated login, including a fresh Android installation.
   useEffect(() => {
     if (logged && sbToken && activeOwnerId && isSupabaseConfigured()) {
       pullFromSupabase(activeOwnerId, sbToken).catch(() => {});
+    } else {
+      cloudSession.current.invalidate();
+      setCloudStatus('idle');
     }
-  }, []);
+    return () => cloudSession.current.invalidate();
+  }, [logged, sbToken, activeOwnerId]);
 
   // Persist store state and theme
   useEffect(() => {
@@ -807,6 +844,18 @@ function App() {
       (a, s) => a + saleAmounts(s).afterDiscount,
       0,
     ),
+    salesPurchaseAmount = sales.reduce(
+      (a, s) =>
+        a + s.items.reduce((n, l) => n + (l.product.cost ?? 0) * l.qty, 0),
+      0,
+    ),
+    soldUnitsCount = sales.reduce(
+      (a, s) => a + s.items.reduce((n, l) => n + l.qty, 0),
+      0,
+    ),
+    purchaseEntriesSum = db.purchases
+      .filter((p) => dateMatches(p.date))
+      .reduce((a, p) => a + Number(p.amount ?? 0), 0),
     refunds = filteredReturns.reduce((a, r) => a + r.refund, 0),
     profit = sales.reduce(
       (a, s) =>
@@ -1410,9 +1459,6 @@ function App() {
           }
           if (accessToken) {
             setSbToken(accessToken);
-            if (owner?.id) {
-              pullFromSupabase(owner.id, accessToken).catch(() => {});
-            }
           }
           setRole('Owner');
           setPage('Dashboard');
@@ -1451,7 +1497,6 @@ function App() {
           setActiveOwnerId(newOwner.id);
           if (accessToken) {
             setSbToken(accessToken);
-            pullFromSupabase(newOwner.id, accessToken).catch(() => {});
           }
           setRole('Owner');
           setPage('Dashboard');
@@ -1703,6 +1748,17 @@ function App() {
         </header>
 
         <main className={page === 'New Billing' ? 'billing-main' : ''}>
+          {isSupabaseConfigured() && cloudStatus === 'loading' && (
+            <div className="info-note" role="status">Loading your products, sales, and customers from the cloud. Please wait...</div>
+          )}
+          {cloudStatus === 'error' && (
+            <div className="cloud-error" role="alert">
+              <strong>Cloud data is not available</strong>
+              <p>{cloudError}</p>
+              <p>Automatic uploads are paused. Your saved records have not been cleared.</p>
+              <Button variant="outline" onClick={() => pullFromSupabase(activeOwnerId, sbToken).catch(() => {})}>Retry cloud load</Button>
+            </div>
+          )}
           {isStaff && currentStaff && !activeShift ? (
             <FaceIdReCheckInGate
               staff={currentStaff}
@@ -1809,7 +1865,16 @@ function App() {
                     </button>
                     <div className="strip-decoration">✳</div>
                   </div>
-                  <div className="kpi-grid">
+                  <div className="kpi-grid five">
+                    {kpi(
+                      'Purchase amount',
+                      money(salesPurchaseAmount),
+                      Boxes,
+                      purchaseEntriesSum > 0
+                        ? `Stock bills ${money(purchaseEntriesSum)}`
+                        : `${soldUnitsCount} pcs sold cost`,
+                      'amber',
+                    )}
                     {kpi(
                       'Total MRP',
                       money(salesMrp),
@@ -3391,11 +3456,10 @@ function App() {
                             activeOwnerId,
                             sbToken,
                           );
-                          await syncSnapshotToSupabase(activeOwnerId, db, sbToken);
                           notify(
                             pulled
-                              ? 'Loaded & synced store data with Supabase'
-                              : 'Synced store data to Supabase',
+                              ? 'Loaded the latest store data from Supabase'
+                              : 'Cloud loaded successfully. No records were found for this Owner account.',
                           );
                         } catch (ex: any) {
                           notify(ex?.message || 'Supabase sync failed');
@@ -3424,7 +3488,11 @@ function App() {
                     <div className="info-note">
                       {isSupabaseConfigured()
                         ? sbToken
-                          ? 'Supabase connected & authenticated · auto-sync active.'
+                          ? cloudStatus === 'ready'
+                            ? 'Cloud data loaded · automatic sync active.'
+                            : cloudStatus === 'loading'
+                              ? 'Loading your cloud records...'
+                              : cloudError || 'Cloud data is not loaded. Retry cloud load before making changes.'
                           : 'Supabase env detected · Sign out and Sign in via Supabase Auth to activate DB sync.'
                         : 'Local store workspace · Set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY in .env and restart Vite.'}
                     </div>
@@ -4441,7 +4509,7 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
-if ('serviceWorker' in navigator)
+if ('serviceWorker' in navigator && !(window as Window & { __KYNTRIX_ANDROID_BUNDLED__?: boolean }).__KYNTRIX_ANDROID_BUNDLED__)
   window.addEventListener('load', () =>
     navigator.serviceWorker.register('/sw.js').catch(() => {}),
   );

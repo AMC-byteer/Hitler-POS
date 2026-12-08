@@ -1,3 +1,4 @@
+import { readCloudTable } from './cloud-session';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type AttendanceSession,
@@ -57,7 +58,7 @@ export async function supabaseRequest<T>(
   });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`Supabase error (${res.status}): ${body || res.statusText}`);
+    throw new Error(`Supabase error (${res.status}) for ${path.split('?')[0]}: ${body || res.statusText}`);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -634,7 +635,9 @@ export async function syncSnapshotToSupabase(
 export async function loadStoreFromSupabase(
   ownerId: string,
   accessToken: string,
-): Promise<Partial<State>> {
+): Promise<Partial<State> & { loadWarnings: string[] }> {
+  const loadWarnings: string[] = [];
+  const read = (path: string) => readCloudTable(path.split('?')[0], () => supabaseRequest<Record<string, any>[]>(path, { accessToken }), loadWarnings);
   const q = `owner_id=eq.${encodeURIComponent(ownerId)}`;
   const [
     settingsRows,
@@ -650,18 +653,18 @@ export async function loadStoreFromSupabase(
     movementRows,
     heldRows,
   ] = await Promise.all([
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/store_settings?${q}&limit=1`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/staff_members?${q}&order=created_at.asc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/attendance_sessions?${q}&order=check_in.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/suppliers?${q}&order=created_at.asc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/products?${q}&order=created_at.asc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/customers?${q}&order=created_at.asc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/sales?${q}&select=*,sale_items(*)&order=date.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/returns?${q}&order=date.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/expenses?${q}&order=date.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/purchases?${q}&order=date.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/stock_movements?${q}&order=date.desc`, { accessToken }),
-    supabaseRequest<Record<string, any>[]>(`/rest/v1/held_bills?${q}&order=created_at.desc`, { accessToken }),
+    read(`/rest/v1/store_settings?${q}&limit=1`),
+    read(`/rest/v1/staff_members?${q}&order=created_at.asc`),
+    read(`/rest/v1/attendance_sessions?${q}&order=check_in.desc`),
+    read(`/rest/v1/suppliers?${q}&order=created_at.asc`),
+    read(`/rest/v1/products?${q}&order=created_at.asc`),
+    read(`/rest/v1/customers?${q}&order=created_at.asc`),
+    read(`/rest/v1/sales?${q}&select=*,sale_items(*)&order=date.desc`),
+    read(`/rest/v1/returns?${q}&order=date.desc`),
+    read(`/rest/v1/expenses?${q}&order=date.desc`),
+    read(`/rest/v1/purchases?${q}&order=date.desc`),
+    read(`/rest/v1/stock_movements?${q}&order=date.desc`),
+    read(`/rest/v1/held_bills?${q}&order=created_at.desc`),
   ]);
 
   const products = (productRows ?? []).map(supabaseMappers.productFromRow);
@@ -714,6 +717,7 @@ export async function loadStoreFromSupabase(
 
   const sRow = settingsRows?.[0];
   return {
+    loadWarnings,
     products,
     staff: (staffRows ?? []).map(supabaseMappers.staffFromRow),
     attendance: (attendanceRows ?? []).map(supabaseMappers.attendanceFromRow),
@@ -804,3 +808,4 @@ export async function testSupabaseConnection(): Promise<{
     };
   }
 }
+

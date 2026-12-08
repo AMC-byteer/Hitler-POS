@@ -1039,6 +1039,7 @@ function App() {
           <table>
             <thead>
               <tr>
+                <th>Sl No</th>
                 <th>Invoice</th>
                 <th>Customer</th>
                 <th>Date & time</th>
@@ -1053,7 +1054,7 @@ function App() {
               </tr>
             </thead>
             <tbody>
-              {list.map((s) => {
+              {list.map((s, idx) => {
                 const a = saleAmounts(s);
                 return (
                   <tr
@@ -1067,6 +1068,9 @@ function App() {
                       setModal('invoice');
                     }}
                   >
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
                     <td>
                       <span className="table-icon">
                         <Receipt size={16} />
@@ -1120,7 +1124,7 @@ function App() {
           )}
         </div>
         <div className="mobile-cards-only">
-          {list.map((s) => {
+          {list.map((s, idx) => {
             const a = saleAmounts(s);
             const qty = s.items.reduce((q, l) => q + l.qty, 0);
             return (
@@ -1135,7 +1139,9 @@ function App() {
               >
                 <div className="mobile-record-top">
                   <div className="mobile-record-title">
-                    <b>{s.id}</b>
+                    <b>
+                      #{idx + 1} · {s.id}
+                    </b>
                     <span>{s.customer}</span>
                   </div>
                   <div className="mobile-record-badges">
@@ -2622,16 +2628,17 @@ function App() {
                       variant="outline"
                       onClick={() =>
                         csv(
-                          sales.map((s) => {
+                          sales.map((s, idx) => {
                             const a = saleAmounts(s);
                             return {
+                              Sl_No: idx + 1,
                               Invoice: s.id,
                               Date: s.date,
                               Customer: s.customer,
+                              Purchase_Price: a.purchasePrice,
                               MRP: a.mrp,
                               Discount: a.discount,
                               After_Discount_Sale_Amount: a.afterDiscount,
-                              Purchase_Price: a.purchasePrice,
                               Profit_Amount: a.profitAmount,
                               Payment: s.payment,
                             };

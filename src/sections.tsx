@@ -1719,7 +1719,8 @@ export function ThreePriceReportTables({
             variant="outline"
             onClick={() =>
               csv(
-                filteredItemRows.map((r) => ({
+                filteredItemRows.map((r, idx) => ({
+                  Sl_No: idx + 1,
                   Item: r.name,
                   SKU: r.sku,
                   Size: r.size,
@@ -1744,6 +1745,7 @@ export function ThreePriceReportTables({
           <table>
             <thead>
               <tr>
+                <th>Sl No</th>
                 <th>Items</th>
                 <th>Stock</th>
                 <th>{soldColLabel}</th>
@@ -1756,8 +1758,11 @@ export function ThreePriceReportTables({
               </tr>
             </thead>
             <tbody>
-              {filteredItemRows.map((r) => (
+              {filteredItemRows.map((r, idx) => (
                 <tr key={r.id}>
+                  <td className="muted">
+                    <b>{idx + 1}</b>
+                  </td>
                   <td>
                     <b>{r.name}</b>
                     <small>
@@ -1797,7 +1802,7 @@ export function ThreePriceReportTables({
             {filteredItemRows.length > 0 && (
               <tfoot>
                 <tr>
-                  <td>
+                  <td colSpan={2}>
                     <b>All total ({filteredItemRows.length} items)</b>
                   </td>
                   <td>
@@ -1840,11 +1845,13 @@ export function ThreePriceReportTables({
           )}
         </div>
         <div className="mobile-cards-only">
-          {filteredItemRows.map((r) => (
+          {filteredItemRows.map((r, idx) => (
             <div key={r.id} className="mobile-record-card">
               <div className="mobile-record-top">
                 <div className="mobile-record-title">
-                  <b>{r.name}</b>
+                  <b>
+                    #{idx + 1} · {r.name}
+                  </b>
                   <span>
                     {r.size} · {r.color} · {r.sku}
                   </span>
@@ -1943,7 +1950,8 @@ export function ThreePriceReportTables({
             variant="outline"
             onClick={() =>
               csv(
-                filteredReturnRows.map((r) => ({
+                filteredReturnRows.map((r, idx) => ({
+                  Sl_No: idx + 1,
                   Item: r.name,
                   SKU: r.sku,
                   Details: r.details,
@@ -1967,6 +1975,7 @@ export function ThreePriceReportTables({
           <table>
             <thead>
               <tr>
+                <th>Sl No</th>
                 <th>Items</th>
                 <th>Stock</th>
                 <th>{returnColLabel}</th>
@@ -1979,8 +1988,11 @@ export function ThreePriceReportTables({
               </tr>
             </thead>
             <tbody>
-              {filteredReturnRows.map((r) => (
+              {filteredReturnRows.map((r, idx) => (
                 <tr key={r.id}>
+                  <td className="muted">
+                    <b>{idx + 1}</b>
+                  </td>
                   <td>
                     <b>{r.name}</b>
                     <small>
@@ -2018,7 +2030,7 @@ export function ThreePriceReportTables({
             {filteredReturnRows.length > 0 && (
               <tfoot>
                 <tr>
-                  <td>
+                  <td colSpan={2}>
                     <b>All total ({filteredReturnRows.length} items)</b>
                   </td>
                   <td>
@@ -2054,11 +2066,13 @@ export function ThreePriceReportTables({
           )}
         </div>
         <div className="mobile-cards-only">
-          {filteredReturnRows.map((r) => (
+          {filteredReturnRows.map((r, idx) => (
             <div key={r.id} className="mobile-record-card">
               <div className="mobile-record-top">
                 <div className="mobile-record-title">
-                  <b>{r.name}</b>
+                  <b>
+                    #{idx + 1} · {r.name}
+                  </b>
                   <span>
                     {r.size} · {r.sku}
                   </span>
@@ -2114,13 +2128,14 @@ export function ThreePriceReportTables({
             variant="outline"
             onClick={() =>
               csv(
-                sales.map((s) => {
+                sales.map((s, idx) => {
                   const a = saleAmounts(s);
                   const purchasePrice = invoiceCost(s);
                   const profitAmount = Math.round(
                     a.afterDiscount - purchasePrice,
                   );
                   return {
+                    Sl_No: idx + 1,
                     Invoice: s.id,
                     Date: s.date,
                     Customer: s.customer,
@@ -2140,23 +2155,27 @@ export function ThreePriceReportTables({
             <Download size={15} /> Export Invoice CSV
           </Button>
         </div>
-        <div className="three-price-strip">
+        <div className="three-price-strip five">
           <div>
-            <small>1. TOTAL MRP</small>
+            <small>1. PURCHASE PRICE</small>
+            <strong>{money(invoiceTotals.purchasePrice)}</strong>
+          </div>
+          <div>
+            <small>2. TOTAL MRP</small>
             <strong>{money(invoiceTotals.mrp)}</strong>
           </div>
           <div>
-            <small>2. TOTAL DISCOUNT</small>
+            <small>3. TOTAL DISCOUNT</small>
             <strong className="amber">− {money(invoiceTotals.discount)}</strong>
           </div>
           <div>
-            <small>3. DISCOUNT AFTER SALE AMOUNT</small>
+            <small>4. AFTER DISCOUNT AMOUNT</small>
             <strong className="green">
               {money(invoiceTotals.afterDiscount)}
             </strong>
           </div>
           <div>
-            <small>4. PROFIT (COST {money(invoiceTotals.purchasePrice)})</small>
+            <small>5. PROFIT AMOUNT</small>
             <strong
               className={invoiceTotals.profitAmount < 0 ? 'amber' : 'green'}
             >
@@ -2168,6 +2187,7 @@ export function ThreePriceReportTables({
           <table>
             <thead>
               <tr>
+                <th>Sl No</th>
                 <th>Invoice</th>
                 <th>Customer & date</th>
                 <th>Purchase price</th>
@@ -2179,7 +2199,7 @@ export function ThreePriceReportTables({
               </tr>
             </thead>
             <tbody>
-              {sales.slice(0, 50).map((s) => {
+              {sales.slice(0, 50).map((s, idx) => {
                 const a = saleAmounts(s);
                 const qty = s.items.reduce((q, l) => q + l.qty, 0);
                 const purchasePrice = invoiceCost(s);
@@ -2188,6 +2208,9 @@ export function ThreePriceReportTables({
                 );
                 return (
                   <tr key={s.id} onClick={() => onSelectSale(s)}>
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
                     <td>
                       <b>{s.id}</b>
                       <small>
@@ -2223,7 +2246,7 @@ export function ThreePriceReportTables({
             {sales.length > 0 && (
               <tfoot>
                 <tr>
-                  <td colSpan={2}>
+                  <td colSpan={3}>
                     <b>Total ({sales.length} invoices)</b>
                   </td>
                   <td>
@@ -2257,7 +2280,7 @@ export function ThreePriceReportTables({
           )}
         </div>
         <div className="mobile-cards-only">
-          {sales.slice(0, 50).map((s) => {
+          {sales.slice(0, 50).map((s, idx) => {
             const a = saleAmounts(s);
             const qty = s.items.reduce((q, l) => q + l.qty, 0);
             const purchasePrice = invoiceCost(s);
@@ -2271,7 +2294,9 @@ export function ThreePriceReportTables({
               >
                 <div className="mobile-record-top">
                   <div className="mobile-record-title">
-                    <b>{s.id}</b>
+                    <b>
+                      #{idx + 1} · {s.id}
+                    </b>
                     <span>{s.customer}</span>
                   </div>
                   <span className="payment-tag">{s.payment}</span>

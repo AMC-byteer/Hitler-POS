@@ -43,10 +43,10 @@ keystore=PRIVATE/'hitler-pos-release.p12'
 if not keystore.exists():
     if not password.exists():password.write_text(secrets.token_urlsafe(32),encoding='utf-8')
     run(JAVA_HOME/'bin/keytool.exe','-genkeypair','-keystore',keystore,'-storetype','PKCS12','-storepass:file',password,'-keypass:file',password,'-alias','hitler-pos','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=Karthikeyan KM, OU=Software Development, O=KYNTRIX Technology, C=IN')
-apk=OUT/'Hitler-Mens-Wear-POS-v1.0.4.apk'
+apk=OUT/'Hitler-Mens-Wear-POS-v1.0.5.apk'
 run(JAVA,'-jar',TOOLS/'lib/apksigner.jar','sign','--ks',keystore,'--ks-key-alias','hitler-pos','--ks-pass','file:'+str(password),'--out',apk,BUILD/'aligned.apk')
 run(JAVA,'-jar',TOOLS/'lib/apksigner.jar','verify','--verbose','--print-certs',apk)
-metadata={'file':apk.name,'package':'com.kyntrix.hitlerpos','version':'1.0.4','minimum_android':'8.0 (API 26)','target_sdk':35,'website':'https://hitler-pos.vercel.app/','client':'live Stock + New Quantity = Current Stock purchase preview; combined QR batch retained','sha256':hashlib.sha256(apk.read_bytes()).hexdigest(),'bytes':apk.stat().st_size}
+metadata={'file':apk.name,'package':'com.kyntrix.hitlerpos','version':'1.0.5','minimum_android':'8.0 (API 26)','target_sdk':35,'website':'https://hitler-pos.vercel.app/','client':'live Stock + New Quantity = Current Stock purchase preview; combined QR batch retained','sha256':hashlib.sha256(apk.read_bytes()).hexdigest(),'bytes':apk.stat().st_size}
 (OUT/'build-info.json').write_text(json.dumps(metadata,indent=2))
 (OUT/(apk.name+'.sha256')).write_text(metadata['sha256']+'  '+apk.name+'\n')
 print('APK ready:',apk)

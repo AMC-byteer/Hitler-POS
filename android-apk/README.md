@@ -38,3 +38,7 @@ Newest package: `output/android/Hitler-Mens-Wear-POS-v1.0.3.apk`, versionCode 4.
 ## Version 1.0.4 - live purchase stock total
 
 The purchase size table now shows **Stock**, **New Quantity**, and **Current Stock** (Stock + New Quantity) before Line Total. For example, 6 + 10 shows 16, updating as quantities change. This is a preview; inventory is still updated only on the final purchase save. Newest package: `output/android/Hitler-Mens-Wear-POS-v1.0.4.apk`, versionCode 5, signed with the existing key.
+
+## Version 1.0.5 - purchase navigation
+
+Purchase Entries now appears directly after Products in the sidebar and owner module list. Package: `output/android/Hitler-Mens-Wear-POS-v1.0.5.apk`, versionCode 6; install over the existing app.

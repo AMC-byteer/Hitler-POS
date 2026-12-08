@@ -725,6 +725,7 @@ export async function loadStoreFromSupabase(
   return {
     loadWarnings,
     products,
+    categories: [...new Set(products.map((p) => p.category).filter(Boolean))],
     staff: (staffRows ?? []).map(supabaseMappers.staffFromRow),
     attendance: (attendanceRows ?? []).map(supabaseMappers.attendanceFromRow),
     suppliers: (supplierRows ?? []).map((s) => ({

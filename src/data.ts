@@ -98,6 +98,7 @@ export type State = {
   owners: OwnerAccount[];
   staff: StaffMember[];
   attendance: AttendanceSession[];
+  categories?: string[];
   settings: Settings;
   sequence: number;
 };
@@ -124,6 +125,7 @@ export function seed(): State {
     owners: [],
     staff: [],
     attendance: [],
+    categories: [],
     sequence: 1001,
     settings: {
       name: 'Kyntrix POS',

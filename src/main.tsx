@@ -132,6 +132,14 @@ function App() {
   const [toast, setToast] = useState('');
   const [modal, setModal] = useState('');
   const [edit, setEdit] = useState<any>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    detail?: string;
+    tone?: 'danger' | 'warn';
+    confirmLabel?: string;
+    onConfirm?: () => void;
+  } | null>(null);
   const [cart, setCart] = useState<Line[]>([]);
   const [customer, setCustomer] = useState('Walk-in customer');
   const [discount, setDiscount] = useState(0);
@@ -235,6 +243,12 @@ function App() {
         ...prev,
         ...remote,
         products: remote.products?.length ? remote.products : prev.products,
+        categories: [
+          ...new Set([
+            ...(prev.categories ?? []),
+            ...(remote.categories ?? []),
+          ]),
+        ],
         staff: remote.staff?.length ? remote.staff : prev.staff,
         attendance: remote.attendance?.length
           ? remote.attendance
@@ -1220,7 +1234,17 @@ function App() {
           className="icon-btn"
           aria-label="Clear cart"
           onClick={() =>
-            cart.length && confirm('Clear the current bill?') && setCart([])
+            cart.length &&
+            setConfirmDialog({
+              title: 'Clear current bill?',
+              message: `Remove all ${count} item(s) from the active bill?`,
+              tone: 'danger',
+              confirmLabel: 'Clear bill',
+              onConfirm: () => {
+                setCart([]);
+                notify('Current bill cleared');
+              },
+            })
           }
         >
           <Trash2 size={18} />
@@ -2168,7 +2192,10 @@ function App() {
                     <div className="categories">
                       {[
                         'All products',
-                        ...new Set(db.products.map((p) => p.category)),
+                        ...new Set([
+                          ...(db.categories ?? []),
+                          ...db.products.map((p) => p.category),
+                        ].filter(Boolean)),
                       ].map((c) => (
                         <button
                           className={c === category ? 'selected' : ''}
@@ -2212,10 +2239,10 @@ function App() {
                               </span>
                             </div>
                             <div className="product-info">
-                              <span>{p.brand}</span>
+                              <span>{p.brand || p.category}</span>
                               <h3>{p.name}</h3>
                               <p>
-                                {p.color} · {p.size}
+                                {[p.color, p.size].filter(Boolean).join(' · ')}
                               </p>
                               <div>
                                 <b>{money(itemMrp)}</b>
@@ -2300,7 +2327,10 @@ function App() {
                     >
                       {[
                         'All products',
-                        ...new Set(db.products.map((p) => p.category)),
+                        ...new Set([
+                          ...(db.categories ?? []),
+                          ...db.products.map((p) => p.category),
+                        ].filter(Boolean)),
                       ].map((c) => (
                         <option key={c}>{c}</option>
                       ))}
@@ -2398,11 +2428,11 @@ function App() {
                         <img loading="lazy" src={p.image} alt={p.name} />
                         <div>
                           <small>
-                            {p.sku} · {p.brand}
+                            {[p.sku, p.brand].filter(Boolean).join(' · ')}
                           </small>
                           <h3>{p.name}</h3>
                           <p>
-                            {p.size} · {p.color}
+                            {[p.size, p.color].filter(Boolean).join(' · ')}
                           </p>
                           <div className="manage-price">
                             <b>{money(p.price)}</b>
@@ -2447,16 +2477,44 @@ function App() {
                                   <ClipboardList size={17} />
                                 </button>
                                 <button
-                                  className="icon-btn"
-                                  aria-label="Delete product"
+                                  className={`icon-btn ${p.stock > 0 ? 'delete-blocked' : ''}`}
+                                  aria-label={
+                                    p.stock > 0
+                                      ? `Cannot delete ${p.name} while stock is ${p.stock}`
+                                      : `Delete ${p.name}`
+                                  }
+                                  title={
+                                    p.stock > 0
+                                      ? `Stock must be 0 to delete (current: ${p.stock})`
+                                      : `Delete ${p.name}`
+                                  }
                                   onClick={() => {
-                                    if (confirm(`Delete ${p.name}?`))
-                                      mutate((s) => ({
-                                        ...s,
-                                        products: s.products.filter(
-                                          (x) => x.id !== p.id,
-                                        ),
-                                      }));
+                                    if (p.stock > 0) {
+                                      return setConfirmDialog({
+                                        title: 'Cannot delete product',
+                                        message: `${p.name} still has ${p.stock} in stock.`,
+                                        detail:
+                                          'Delete is only allowed when stock is 0. Reduce stock to 0 in Inventory first.',
+                                        tone: 'warn',
+                                      });
+                                    }
+                                    setConfirmDialog({
+                                      title: `Delete ${p.name}?`,
+                                      message:
+                                        'This product has 0 stock and will be permanently removed from your catalog.',
+                                      detail: `SKU: ${p.sku}`,
+                                      tone: 'danger',
+                                      confirmLabel: 'Delete product',
+                                      onConfirm: () => {
+                                        mutate((s) => ({
+                                          ...s,
+                                          products: s.products.filter(
+                                            (x) => x.id !== p.id,
+                                          ),
+                                        }));
+                                        notify(`${p.name} deleted`);
+                                      },
+                                    });
                                   }}
                                 >
                                   <Trash2 size={17} />
@@ -2812,18 +2870,26 @@ function App() {
                               <button
                                 className="icon-btn"
                                 aria-label="Delete profile"
-                                onClick={() => {
-                                  if (confirm(`Delete ${c.name}?`))
-                                    mutate((s) => ({
-                                      ...s,
-                                      [page === 'Customers'
-                                        ? 'customers'
-                                        : 'suppliers']: (page === 'Customers'
-                                        ? s.customers
-                                        : s.suppliers
-                                      ).filter((x) => x.id !== c.id),
-                                    }));
-                                }}
+                                onClick={() =>
+                                  setConfirmDialog({
+                                    title: `Delete ${c.name}?`,
+                                    message: `Remove this ${page === 'Customers' ? 'customer' : 'supplier'} profile from your directory?`,
+                                    tone: 'danger',
+                                    confirmLabel: 'Delete',
+                                    onConfirm: () => {
+                                      mutate((s) => ({
+                                        ...s,
+                                        [page === 'Customers'
+                                          ? 'customers'
+                                          : 'suppliers']: (page === 'Customers'
+                                          ? s.customers
+                                          : s.suppliers
+                                        ).filter((x) => x.id !== c.id),
+                                      }));
+                                      notify(`${c.name} deleted`);
+                                    },
+                                  })
+                                }
                               >
                                 <Trash2 size={17} />
                               </button>
@@ -2973,13 +3039,21 @@ function App() {
                               className="icon-btn"
                               aria-label="Delete expense"
                               onClick={() =>
-                                confirm('Delete expense?') &&
-                                mutate((s) => ({
-                                  ...s,
-                                  expenses: s.expenses.filter(
-                                    (x) => x.id !== e.id,
-                                  ),
-                                }))
+                                setConfirmDialog({
+                                  title: 'Delete expense?',
+                                  message: `Remove "${e.name}" (${money(Number(e.amount))})?`,
+                                  tone: 'danger',
+                                  confirmLabel: 'Delete expense',
+                                  onConfirm: () => {
+                                    mutate((s) => ({
+                                      ...s,
+                                      expenses: s.expenses.filter(
+                                        (x) => x.id !== e.id,
+                                      ),
+                                    }));
+                                    notify('Expense deleted');
+                                  },
+                                })
                               }
                             >
                               <Trash2 size={17} />
@@ -3433,15 +3507,18 @@ function App() {
                               !value.sequence
                             )
                               throw Error();
-                            if (
-                              confirm(
-                                'Replace current store data with this backup?',
-                              )
-                            ) {
-                              setDb({ ...seed(), ...value });
-                              setCart([]);
-                              notify('Backup restored');
-                            }
+                            setConfirmDialog({
+                              title: 'Restore backup?',
+                              message:
+                                'Replace your current store data with this JSON backup file?',
+                              tone: 'warn',
+                              confirmLabel: 'Restore backup',
+                              onConfirm: () => {
+                                setDb({ ...seed(), ...value });
+                                setCart([]);
+                                notify('Backup restored');
+                              },
+                            });
                           } catch {
                             notify(
                               'Invalid backup. Choose a Kyntrix POS JSON export.',
@@ -3487,17 +3564,22 @@ function App() {
                     <Button
                       type="button"
                       variant="danger"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            'Clear all local store records? Only your Owner login will remain. This cannot be undone.',
-                          )
-                        ) {
-                          setDb(seed());
-                          setCart([]);
-                          notify('All store records cleared');
-                        }
-                      }}
+                      onClick={() =>
+                        setConfirmDialog({
+                          title: 'Clear all store data?',
+                          message:
+                            'All local products, sales, customers, and staff records will be cleared.',
+                          detail:
+                            'Only your Owner login remains. This cannot be undone.',
+                          tone: 'danger',
+                          confirmLabel: 'Clear all data',
+                          onConfirm: () => {
+                            setDb(seed());
+                            setCart([]);
+                            notify('All store records cleared');
+                          },
+                        })
+                      }
                     >
                       <RotateCcw size={17} /> Clear all store data
                     </Button>
@@ -4037,11 +4119,19 @@ function App() {
                   className="icon-btn"
                   aria-label="Delete held bill"
                   onClick={() =>
-                    confirm('Delete held bill?') &&
-                    mutate((s) => ({
-                      ...s,
-                      held: s.held.filter((x) => x.id !== h.id),
-                    }))
+                    setConfirmDialog({
+                      title: 'Delete held bill?',
+                      message: `Discard held bill for ${h.customer}?`,
+                      tone: 'danger',
+                      confirmLabel: 'Delete held bill',
+                      onConfirm: () => {
+                        mutate((s) => ({
+                          ...s,
+                          held: s.held.filter((x) => x.id !== h.id),
+                        }));
+                        notify('Held bill removed');
+                      },
+                    })
                   }
                 >
                   <Trash2 size={16} />
@@ -4200,6 +4290,12 @@ function App() {
                     return notify('This SKU already exists');
                   mutate((s) => ({
                     ...s,
+                    categories: [
+                      ...new Set([
+                        ...(s.categories ?? []),
+                        data.category,
+                      ].filter(Boolean)),
+                    ],
                     products: edit?.id
                       ? s.products.map((p) => (p.id === edit.id ? data : p))
                       : [data, ...s.products],
@@ -4428,6 +4524,59 @@ function App() {
               }}
             />
           </Suspense>
+        </Modal>
+      )}
+
+      {confirmDialog && (
+        <Modal
+          title={confirmDialog.title}
+          onClose={() => setConfirmDialog(null)}
+        >
+          <div className="confirm-dialog">
+            <div
+              className={`confirm-icon-ring ${confirmDialog.tone || 'danger'}`}
+            >
+              {confirmDialog.tone === 'warn' ? (
+                <AlertTriangle size={24} />
+              ) : (
+                <Trash2 size={24} />
+              )}
+            </div>
+            <p className="confirm-message">{confirmDialog.message}</p>
+            {confirmDialog.detail && (
+              <div className="confirm-detail">{confirmDialog.detail}</div>
+            )}
+            <div className="confirm-actions">
+              {confirmDialog.onConfirm ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setConfirmDialog(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    className={
+                      confirmDialog.tone === 'warn' ? '' : 'danger-solid'
+                    }
+                    onClick={() => {
+                      const run = confirmDialog.onConfirm;
+                      setConfirmDialog(null);
+                      run?.();
+                    }}
+                  >
+                    {confirmDialog.confirmLabel || 'Confirm'}
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" onClick={() => setConfirmDialog(null)}>
+                  Got it
+                </Button>
+              )}
+            </div>
+          </div>
         </Modal>
       )}
     </div>

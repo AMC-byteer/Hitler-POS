@@ -38,6 +38,17 @@ export function RecordForm({
   );
   const [exchange, setExchange] = useState('');
   const [qty, setQty] = useState(1);
+  const categoryOptions = [
+    ...new Set([
+      ...DEFAULT_CATEGORIES,
+      ...(db.categories ?? []),
+      ...db.products.map((p) => p.category).filter(Boolean),
+    ]),
+  ];
+  const [selectedCategory, setSelectedCategory] = useState<string>(
+    value?.category || categoryOptions[0],
+  );
+  const [customCategory, setCustomCategory] = useState('');
 
   const field = (
     name: string,
@@ -89,7 +100,6 @@ export function RecordForm({
           'price',
           'cost',
           'mrp',
-          'gst',
           'stock',
           'min',
           'amount',
@@ -102,6 +112,16 @@ export function RecordForm({
         data.id = value?.id || crypto.randomUUID();
         if (kind === 'product') {
           data.price = data.mrp;
+          data.category =
+            (selectedCategory === '__custom__'
+              ? customCategory
+              : data.category || selectedCategory
+            ).trim() || 'General';
+          data.brand = String(data.brand ?? '').trim();
+          data.color = String(data.color ?? '').trim();
+          data.supplier = String(data.supplier ?? '').trim();
+          const rawGst = String(data.gst ?? '').trim();
+          data.gst = rawGst === '' ? 0 : Math.max(0, Number(rawGst));
           const rawMax = String(data.maxDiscount ?? '').trim();
           data.maxDiscount =
             rawMax === ''
@@ -130,17 +150,37 @@ export function RecordForm({
               'text',
               `URB-${Date.now().toString().slice(-6)}`,
             )}
-            {select('category', 'Category', [
-              ...new Set([
-                ...DEFAULT_CATEGORIES,
-                ...db.products.map((p) => p.category),
-              ]),
-            ])}
-            {field('brand', 'Brand', 'text', 'Urban Essentials')}
+            <label key="category">
+              Category
+              <select
+                name={selectedCategory === '__custom__' ? '_cat_mode' : 'category'}
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+              >
+                {categoryOptions.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+                <option value="__custom__">+ Add new category...</option>
+              </select>
+              {selectedCategory === '__custom__' && (
+                <input
+                  name="category"
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="Enter new category name"
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                />
+              )}
+            </label>
+            {field('brand', 'Brand (optional)', 'text', '', false, 'Optional')}
             {field('size', 'Size', 'text', 'M')}
-            {field('color', 'Colour', 'text', 'Black')}
-            {field('mrp', 'MRP (₹)', 'number', 1499)}
+            {field('color', 'Colour (optional)', 'text', '', false, 'Optional')}
             {field('cost', 'Purchase price (₹)', 'number', 450)}
+            {field('mrp', 'MRP (₹)', 'number', 1499)}
             {field(
               'maxDiscount',
               'Maximum discount allow (₹)',
@@ -149,17 +189,28 @@ export function RecordForm({
               false,
               'Max discount allow amount (e.g. 150)',
             )}
-            {field('gst', 'GST (%)', 'number', db.settings.gst)}
+            {field(
+              'gst',
+              'GST (%) (optional)',
+              'number',
+              '',
+              false,
+              `Optional (default 0%)`,
+            )}
             {field('stock', 'Stock quantity', 'number', 10)}
             {field('min', 'Minimum stock', 'number', 5)}
-            {field('hsn', 'HSN code', 'text', '6205')}
-            {select(
-              'supplier',
-              'Supplier',
-              db.suppliers.length
-                ? db.suppliers.map((s) => s.name)
-                : ['Direct / In-house'],
-            )}
+            {field('hsn', 'HSN code (optional)', 'text', '', false, 'Optional')}
+            <label key="supplier">
+              Supplier (optional)
+              <select name="supplier" defaultValue={value?.supplier ?? ''}>
+                <option value="">Optional (None)</option>
+                {db.suppliers.map((s) => (
+                  <option key={s.id} value={s.name}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label>
               Product photograph
               <input

@@ -3139,6 +3139,8 @@ export function PurchaseEntriesView({
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
   const totalQty = filtered.reduce((s, p) => s + (Number(p.quantity) || 0), 0);
+  const displayedStockIds = new Set(filtered.flatMap(p => p.productId && productById.has(p.productId) ? [p.productId] : []));
+  const totalCurrentStock = [...displayedStockIds].reduce((sum, id) => sum + (Number(productById.get(id)?.stock) || 0), 0);
   const totalAmount = filtered.reduce((s, p) => s + purchaseRowTotal(p), 0);
   const unpaidEntries = filtered.filter((p) => Boolean(p.unpaid));
   const unpaidTotal = unpaidEntries.reduce((s, p) => s + purchaseRowTotal(p), 0);
@@ -3312,7 +3314,7 @@ export function PurchaseEntriesView({
           <div>
             <h3>Purchase Entries Table</h3>
             <p>
-              Itemized stock inward entries ({filtered.length} shown)
+              Itemized stock inward entries ({filtered.length} shown). Total Qty shows current stock for each product and size.
             </p>
           </div>
           <Button
@@ -3331,7 +3333,8 @@ export function PurchaseEntriesView({
                     product: p.product,
                     size: linked?.size ?? '',
                     supplier: p.supplier || 'Direct / In-house',
-                    qty: Number(p.quantity) || 0,
+                    lastUpdateQty: Number(p.quantity) || 0,
+                    totalQty: linked ? Number(linked.stock) || 0 : '',
                     unitPrice: Number(p.price) || 0,
                     taxPercent: Number(p.tax) || 0,
                     totalAmount: purchaseRowTotal(p),
@@ -3355,7 +3358,8 @@ export function PurchaseEntriesView({
                 <th>Date</th>
                 <th>Product &amp; Size</th>
                 <th>Supplier</th>
-                <th>Qty</th>
+                <th>Last Update Qty</th>
+                <th>Total Qty</th>
                 <th>Unit Price</th>
                 <th>Tax</th>
                 <th>Total Amount</th>
@@ -3390,6 +3394,9 @@ export function PurchaseEntriesView({
                     <td>{p.supplier || 'Direct / In-house'}</td>
                     <td>
                       <span className="badge stock-badge">{p.quantity}</span>
+                    </td>
+                    <td title={linked ? 'Current available stock for this product and size' : 'Product is no longer in the catalog'}>
+                      {linked ? <span className={`badge stock-badge ${linked.stock <= linked.min ? 'amber' : ''}`}>{linked.stock}</span> : <span className="muted">—</span>}
                     </td>
                     <td>{money(Number(p.price) || 0)}</td>
                     <td>{Number(p.tax) || 0}%</td>
@@ -3432,6 +3439,10 @@ export function PurchaseEntriesView({
                   <td>
                     <b>{totalQty}</b>
                   </td>
+                  <td title="Current stock of distinct product sizes shown; repeated purchase rows are counted once">
+                    <b>{displayedStockIds.size ? totalCurrentStock : '—'}</b>
+                    {displayedStockIds.size > 0 && <small>{displayedStockIds.size} distinct sizes</small>}
+                  </td>
                   <td />
                   <td />
                   <td>
@@ -3447,6 +3458,7 @@ export function PurchaseEntriesView({
         <div className="mobile-cards-only">
           {filtered.map((p, idx) => {
             const rowAmt = purchaseRowTotal(p);
+            const linked = p.productId ? productById.get(p.productId) : undefined;
             return (
               <div key={p.id} className="mobile-record-card">
                 <div className="mobile-record-top">
@@ -3468,7 +3480,8 @@ export function PurchaseEntriesView({
                   </div>
                 </div>
                 <div className="mobile-record-sub">
-                  <span>Qty: {p.quantity}</span>
+                  <span>Last Update Qty: {p.quantity}</span>
+                  <span>Total Qty: {linked ? linked.stock : '—'}</span>
                   <span>Unit: {money(Number(p.price) || 0)}</span>
                   <span>Tax: {Number(p.tax) || 0}%</span>
                 </div>

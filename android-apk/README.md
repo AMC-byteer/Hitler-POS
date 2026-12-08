@@ -54,3 +54,9 @@ Package: `output/android/Hitler-Mens-Wear-POS-v1.0.6.apk`, versionCode 7, same s
 ## Version 1.0.7 - sales navigation
 
 Sales History now appears directly after Purchase Entries in the sidebar and owner module list. Package: `output/android/Hitler-Mens-Wear-POS-v1.0.7.apk`, versionCode 8; install over the existing app.
+
+## Version 1.0.8 - purchase entry and live stock quantities
+
+The main Purchase Entries Table renames Qty to Last Update Qty (the quantity recorded in that purchase entry) and adds Total Qty (today's available stock for the linked product/size). Mobile cards and CSV exports include both fields. The stock footer counts each linked product variant once even if it appears in several purchase rows. Deleted or unlinked products display an unavailable stock value instead of an invented zero. This display change does not change purchase amounts or stored purchase quantities.
+
+Package: `output/android/Hitler-Mens-Wear-POS-v1.0.8.apk`, versionCode 9; install over the existing app.

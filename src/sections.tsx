@@ -5495,10 +5495,55 @@ export function CustomersTableView({
 }) {
   const [search, setSearch] = useState('');
   const [segment, setSegment] = useState<'All' | 'Repeat' | 'Credit'>('All');
+  const todayKey = purchaseDateKey(new Date().toISOString());
+  const [datePeriod, setDatePeriod] = useState<
+    | 'All'
+    | 'Today'
+    | 'Yesterday'
+    | 'This Week'
+    | 'This Month'
+    | 'This Year'
+    | 'Date'
+    | 'Custom'
+  >('All');
+  const [singleDate, setSingleDate] = useState(todayKey);
+  const [customFrom, setCustomFrom] = useState(() => `${todayKey.slice(0, 7)}-01`);
+  const [customTo, setCustomTo] = useState(todayKey);
+
+  const dateRange = (() => {
+    if (datePeriod === 'All') return null;
+    if (datePeriod === 'Today') return { from: todayKey, to: todayKey };
+    if (datePeriod === 'Yesterday') {
+      const yKey = shiftDateKey(todayKey, -1);
+      return { from: yKey, to: yKey };
+    }
+    if (datePeriod === 'This Week') {
+      return { from: shiftDateKey(todayKey, -6), to: todayKey };
+    }
+    if (datePeriod === 'This Month') {
+      return { from: `${todayKey.slice(0, 7)}-01`, to: todayKey };
+    }
+    if (datePeriod === 'This Year') {
+      return { from: `${todayKey.slice(0, 4)}-01-01`, to: todayKey };
+    }
+    if (datePeriod === 'Date') {
+      const d = singleDate || todayKey;
+      return { from: d, to: d };
+    }
+    const a = customFrom || `${todayKey.slice(0, 7)}-01`;
+    const b = customTo || todayKey;
+    return a <= b ? { from: a, to: b } : { from: b, to: a };
+  })();
 
   const rows = customers
     .map((c) => {
-      const history = sales.filter((s) => customerMatchesSale(c, s.customer));
+      const allHistory = sales.filter((s) => customerMatchesSale(c, s.customer));
+      const history = dateRange
+        ? allHistory.filter((s) => {
+            const k = purchaseDateKey(s.date);
+            return k >= dateRange.from && k <= dateRange.to;
+          })
+        : allHistory;
       const totalSpent = history.reduce((sum, s) => sum + (s.total || 0), 0);
       const creditDue = history
         .filter((s) => s.payment === 'Credit')
@@ -5516,6 +5561,7 @@ export function CustomersTableView({
       };
     })
     .filter((r) => {
+      if (dateRange && r.visits === 0) return false;
       if (segment === 'Repeat' && r.visits < 2) return false;
       if (segment === 'Credit' && r.creditDue <= 0) return false;
       const q = search.trim().toLowerCase();
@@ -5541,6 +5587,46 @@ export function CustomersTableView({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search mobile number, customer name, or address"
           />
+        </div>
+        <div className="date-control">
+          <select
+            value={datePeriod}
+            onChange={(e) => setDatePeriod(e.target.value as typeof datePeriod)}
+            aria-label="Filter customers by date"
+          >
+            <option value="All">All dates</option>
+            <option value="Today">Today</option>
+            <option value="Yesterday">Yesterday</option>
+            <option value="This Week">This Week</option>
+            <option value="This Month">This Month</option>
+            <option value="This Year">This Year</option>
+            <option value="Date">Pick Date</option>
+            <option value="Custom">Custom Range</option>
+          </select>
+          {datePeriod === 'Date' && (
+            <input
+              type="date"
+              aria-label="Customer purchase date"
+              value={singleDate}
+              onChange={(e) => setSingleDate(e.target.value || todayKey)}
+            />
+          )}
+          {datePeriod === 'Custom' && (
+            <>
+              <input
+                type="date"
+                aria-label="Customer start date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value || customFrom)}
+              />
+              <input
+                type="date"
+                aria-label="Customer end date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value || todayKey)}
+              />
+            </>
+          )}
         </div>
         <select
           value={segment}
@@ -5574,7 +5660,9 @@ export function CustomersTableView({
                   ? purchaseDateKey(r.lastSaleDate)
                   : '',
               })),
-              'customers-directory.csv',
+              dateRange
+                ? `customers-${dateRange.from}-to-${dateRange.to}.csv`
+                : 'customers-directory.csv',
             )
           }
         >
@@ -5640,8 +5728,9 @@ export function CustomersTableView({
           <div>
             <h3>Customers Table</h3>
             <p>
-              Saved automatically from billing checkout mobile numbers ({rows.length}{' '}
-              {rows.length === 1 ? 'customer' : 'customers'})
+              {dateRange
+                ? `Showing customers with purchases from ${formatPurchaseDateLabel(dateRange.from)} to ${formatPurchaseDateLabel(dateRange.to)} (${rows.length} ${rows.length === 1 ? 'customer' : 'customers'})`
+                : `Saved automatically from billing checkout mobile numbers (${rows.length} ${rows.length === 1 ? 'customer' : 'customers'})`}
             </p>
           </div>
         </div>

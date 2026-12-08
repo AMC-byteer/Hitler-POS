@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/lib/supabase.ts'],bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env':JSON.stringify({VITE_SUPABASE_URL:'https://cloud-test.invalid',VITE_SUPABASE_ANON_KEY:'test-public-key'})}});
-const {loadStoreFromSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {loadStoreFromSupabase,syncSnapshotToSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('fresh-device cloud load sends the Owner token to every table and retains core records if an optional table fails',async()=>{
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,options)=>{
@@ -20,5 +20,18 @@ test('fresh-device cloud load sends the Owner token to every table and retains c
     assert.equal(calls.length,12);assert.equal(result.products[0].name,'Oxford Shirt');
     assert.equal(result.customers[0].name,'Customer One');assert.equal(result.sales[0].id,'INV-1');
     assert.equal(result.loadWarnings.length,1);assert.match(result.loadWarnings[0],/attendance_sessions.*404/);
+  }finally{globalThis.fetch=original;}
+});
+
+test('cloud upsert handles empty HTTP 201 PostgREST responses without Unexpected end of JSON input',async()=>{
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>new Response('',{status:201});
+  try{
+    await syncSnapshotToSupabase('owner-123',{
+      products:[],staff:[],attendance:[],customers:[],suppliers:[],sales:[],
+      expenses:[],returns:[],purchases:[],movements:[],held:[],
+      settings:{name:'Kyntrix POS',address:'',phone:'',gstin:'',prefix:'INV',gst:5,inclusive:false,upi:'',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+      sequence:1001,
+    },'signed-owner-token');
   }finally{globalThis.fetch=original;}
 });

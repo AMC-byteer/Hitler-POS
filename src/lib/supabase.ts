@@ -60,7 +60,12 @@ export async function supabaseRequest<T>(
     const body = await res.text();
     throw new Error(`Supabase error (${res.status}) for ${path.split('?')[0]}: ${body || res.statusText}`);
   }
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204 || res.status === 205) return undefined as T;
+  if (typeof res.text === 'function') {
+    const text = await res.text();
+    if (!text.trim()) return undefined as T;
+    return JSON.parse(text) as T;
+  }
   return (await res.json()) as T;
 }
 

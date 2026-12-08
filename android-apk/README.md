@@ -50,3 +50,7 @@ Open **Purchase calendar** from Purchase Entries. Select a recorded year and mon
 Cloud purchase loading now fetches every page, so older years are not hidden by the database API's default row limit. Local business-day matching includes early morning and late night purchases correctly. No database migration is needed.
 
 Package: `output/android/Hitler-Mens-Wear-POS-v1.0.6.apk`, versionCode 7, same signing key. Install over the previous app.
+
+## Version 1.0.7 - sales navigation
+
+Sales History now appears directly after Purchase Entries in the sidebar and owner module list. Package: `output/android/Hitler-Mens-Wear-POS-v1.0.7.apk`, versionCode 8; install over the existing app.

@@ -2502,34 +2502,6 @@ function App() {
                       });
                     }}
                   />
-                  {page === 'Inventory' && (
-                    <section className="card section-space">
-                      <div className="section-head">
-                        <h3>Stock movement history</h3>
-                      </div>
-                      <div className="record-list">
-                        {db.movements.slice(0, 20).map((m) => (
-                          <div key={m.id}>
-                            <b>{m.product}</b>
-                            <span>{m.reason}</span>
-                            <span>
-                              {new Date(m.date).toLocaleDateString()}
-                            </span>
-                            <b>
-                              {m.quantity > 0 ? '+' : ''}
-                              {m.quantity}
-                            </b>
-                          </div>
-                        ))}
-                        {!db.movements.length && (
-                          <p className="empty">
-                            Stock movements appear after sales, purchases, and
-                            adjustments.
-                          </p>
-                        )}
-                      </div>
-                    </section>
-                  )}
                 </>
               )}
 

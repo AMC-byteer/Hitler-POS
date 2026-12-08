@@ -28,3 +28,9 @@ The release signing key and its password are in `android-apk/private/`, excluded
 ## Version 1.0.2 - purchase QR labels
 
 The newest APK is `output/android/Hitler-Mens-Wear-POS-v1.0.2.apk` (versionCode 3), signed with the same release key. It adds automatic size-wise purchase QR previews and opens a quantity-matched print batch after saving. For S 10, M 6, L 3 and XL 7, the batch contains 26 labels. Turn off "Open QR print preview after saving this purchase" to save without preparing a print batch. The web source contains the same change; the Vercel website requires its own redeployment.
+
+## Version 1.0.3 - multiple products, one purchase and one QR print
+
+Use **Add product to purchase list** to collect products and their size-wise quantities. Each product retains its own purchase price and tax. Edit or remove products in the list, then choose **Save all products & prepare ... QR labels** once at the end. The currently entered product is also included in the final save. Stock changes only on that save. The print preview combines all purchased products and uses one label per new piece. Shared purchase date, supplier and paid/unpaid status apply to all lines.
+
+Newest package: `output/android/Hitler-Mens-Wear-POS-v1.0.3.apk`, versionCode 4. Install over the existing app using the same signing identity. Source tests and isolated browser workflow checks cover multiple products, independent costs/taxes, editing, removal, combined labels and stock updates. Physical printing remains a device check.

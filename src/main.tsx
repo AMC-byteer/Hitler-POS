@@ -4174,7 +4174,7 @@ function App() {
             <label>Label size<select value={labelSize} onChange={e => setLabelSize(e.target.value)}><option>50 × 30 mm</option><option>70 × 40 mm</option><option>100 × 50 mm</option></select></label>
             <label className="check-label"><input type="checkbox" checked={labelPrice} onChange={e => setLabelPrice(e.target.checked)}/> Show selling price</label>
           </div>
-          {purchaseLabelBatch && <div className="purchase-print-breakdown">{db.products.filter(product => purchaseLabelBatch[product.id]).map(product => <span className="badge" key={product.id}>{product.size || 'Std'} · {product.color} × {purchaseLabelBatch[product.id]}</span>)}</div>}
+          {purchaseLabelBatch && <div className="purchase-print-breakdown">{db.products.filter(product => purchaseLabelBatch[product.id]).map(product => <span className="badge" key={product.id}>{product.name} · {product.size || 'Std'} · {product.color} × {purchaseLabelBatch[product.id]}</span>)}</div>}
           <div className="labels-print">
             {expandLabelCopies(db.products.filter(p => selected.includes(p.id)), purchaseLabelBatch ?? Object.fromEntries(selected.map(id => [id, 1])))
               .map(({ product: p, copy }) => (

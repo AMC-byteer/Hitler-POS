@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, Plus, Pencil, Trash2 } from 'lucide-react';
 import { Button } from './ui';
 import { PurchaseQrPreview } from './PurchaseQrPreview';
 import { purchaseLabelQuantities, labelCopyCount } from './lib/purchase-labels';
+import { updatePurchaseDraft, purchaseBatchItems, type PurchaseDraft } from './lib/purchase-batch';
 import {
   DEFAULT_PRODUCT_IMAGE,
   groupProductsByName,
@@ -75,16 +76,10 @@ export function RecordForm({
     () => (kind === 'purchase' ? groupProductsByName(db.products)[0]?.key ?? '' : ''),
   );
   const selectedPurchaseGroup =
-    purchaseGroups.find((g) => g.key === purchaseGroupKey) ||
-    purchaseGroups[0];
+    purchaseGroups.find((g) => g.key === purchaseGroupKey);
   const [purchaseQtyById, setPurchaseQtyById] = useState<
     Record<string, number>
-  >(() => {
-    if (kind !== 'purchase') return {};
-    const firstGroup = groupProductsByName(db.products)[0];
-    if (!firstGroup || firstGroup.variants.length !== 1) return {};
-    return { [firstGroup.variants[0].id]: 1 };
-  });
+  >({});
   const [purchaseUnitPrice, setPurchaseUnitPrice] = useState<string>(() => {
     if (kind !== 'purchase') return '0';
     const firstGroup = groupProductsByName(db.products)[0];
@@ -95,8 +90,38 @@ export function RecordForm({
   );
   const [purchaseError, setPurchaseError] = useState('');
   const [printPurchaseLabels, setPrintPurchaseLabels] = useState(true);
-  const purchaseLabels = purchaseLabelQuantities((selectedPurchaseGroup?.variants ?? []).map(product => ({ productId: product.id, quantity: purchaseQtyById[product.id] ?? 0 })));
+  const [purchaseDrafts, setPurchaseDrafts] = useState<PurchaseDraft[]>([]);
+  const currentPurchaseDraft: PurchaseDraft | null = selectedPurchaseGroup ? {
+    groupKey: selectedPurchaseGroup.key, quantities: purchaseQtyById,
+    price: Math.max(0, Number(purchaseUnitPrice) || 0),
+    tax: Math.max(0, Number(purchaseTax) || 0),
+  } : null;
+  const effectivePurchaseDrafts = updatePurchaseDraft(purchaseDrafts, currentPurchaseDraft);
+  const batchPreviewItems = kind === 'purchase' ? purchaseBatchItems(effectivePurchaseDrafts, db.products, { supplier: '', unpaid: false, date: '' }) : [];
+  const purchaseLabels = purchaseLabelQuantities(batchPreviewItems);
   const purchaseLabelCount = labelCopyCount(purchaseLabels);
+  const purchaseBatchAmount = batchPreviewItems.reduce((sum, item) => sum + item.quantity * item.price * (1 + item.tax / 100), 0);
+
+  function selectPurchaseProduct(key: string, drafts = effectivePurchaseDrafts) {
+    setPurchaseDrafts(drafts);
+    setPurchaseGroupKey(key);
+    const saved = drafts.find(draft => draft.groupKey === key);
+    const group = purchaseGroups.find(group => group.key === key);
+    setPurchaseQtyById(saved ? { ...saved.quantities } : {});
+    setPurchaseUnitPrice(String(saved?.price ?? group?.variants[0]?.cost ?? 0));
+    setPurchaseTax(String(saved?.tax ?? db.settings.gst ?? 0));
+    setPurchaseError('');
+  }
+
+  function addPurchaseProduct() {
+    if (!currentPurchaseDraft || !Object.values(currentPurchaseDraft.quantities).some(q => q > 0)) {
+      setPurchaseError('Enter a quantity for at least one size before adding this product.');
+      return;
+    }
+    const next = updatePurchaseDraft(purchaseDrafts, currentPurchaseDraft);
+    const nextGroup = purchaseGroups.find(group => !next.some(draft => draft.groupKey === group.key));
+    selectPurchaseProduct(nextGroup?.key ?? '', next);
+  }
 
   const field = (
     name: string,
@@ -204,13 +229,6 @@ export function RecordForm({
           }
         }
         if (kind === 'purchase') {
-          if (!selectedPurchaseGroup) {
-            setPurchaseError('Please select a product.');
-            return;
-          }
-          const unitPrice = Math.max(0, Number(purchaseUnitPrice) || 0);
-          const rawTax = String(purchaseTax ?? '').trim();
-          const taxPct = rawTax === '' ? 0 : Math.max(0, Number(rawTax) || 0);
           const rawDate =
             String(data.date ?? '').trim() ||
             new Date().toISOString().slice(0, 10);
@@ -221,25 +239,9 @@ export function RecordForm({
               : new Date(`${rawDate}T12:00:00`).toISOString();
           const supplier = String(data.supplier ?? '').trim();
           const unpaid = data.unpaid === 'on';
-          const items = selectedPurchaseGroup.variants
-            .map((v) => {
-              const q = Math.max(0, Math.floor(Number(purchaseQtyById[v.id] ?? 0)));
-              return {
-                productId: v.id,
-                productName: v.name,
-                size: v.size,
-                sku: v.sku,
-                quantity: q,
-                price: unitPrice,
-                tax: taxPct,
-                supplier,
-                unpaid,
-                date: entryDate,
-              };
-            })
-            .filter((item) => item.quantity > 0);
+          const items = purchaseBatchItems(effectivePurchaseDrafts, db.products, { supplier, unpaid, date: entryDate });
           if (!items.length) {
-            setPurchaseError('Enter purchase quantity (> 0) for at least one size.');
+            setPurchaseError('Add at least one product with a purchase quantity before saving.');
             return;
           }
           setPurchaseError('');
@@ -523,22 +525,11 @@ export function RecordForm({
                     name="productGroup"
                     value={selectedPurchaseGroup?.key ?? ''}
                     onChange={(e) => {
-                      const nextKey = e.target.value;
-                      setPurchaseGroupKey(nextKey);
-                      const nextGroup = purchaseGroups.find(
-                        (g) => g.key === nextKey,
-                      );
-                      setPurchaseUnitPrice(
-                        String(nextGroup?.variants[0]?.cost ?? 0),
-                      );
-                      if (nextGroup && nextGroup.variants.length === 1) {
-                        setPurchaseQtyById({ [nextGroup.variants[0].id]: 1 });
-                      } else {
-                        setPurchaseQtyById({});
-                      }
-                      setPurchaseError('');
+                      if (Object.values(purchaseQtyById).some(q => q > 0) && !e.currentTarget.form?.reportValidity()) return;
+                      selectPurchaseProduct(e.target.value);
                     }}
                   >
+                    <option value="">Choose another product to add...</option>
                     {purchaseGroups.map((g) => (
                       <option key={g.key} value={g.key}>
                         {g.name} ({g.variants.length}{' '}
@@ -692,6 +683,7 @@ export function RecordForm({
                     min="0"
                     step="any"
                     required
+                    disabled={!selectedPurchaseGroup}
                     value={purchaseUnitPrice}
                     onChange={(e) => setPurchaseUnitPrice(e.target.value)}
                   />
@@ -704,6 +696,7 @@ export function RecordForm({
                     min="0"
                     step="any"
                     placeholder="0"
+                    disabled={!selectedPurchaseGroup}
                     value={purchaseTax}
                     onChange={(e) => setPurchaseTax(e.target.value)}
                   />
@@ -711,7 +704,14 @@ export function RecordForm({
                 <label className="check-label">
                   <input name="unpaid" type="checkbox" /> Purchase is unpaid
                 </label>
+                <div className="purchase-batch-add">
+                  <Button type="button" variant="outline" onClick={e => { if (e.currentTarget.form?.reportValidity()) addPurchaseProduct(); }} disabled={!selectedPurchaseGroup}>
+                    <Plus size={17}/> {purchaseDrafts.some(draft => draft.groupKey === purchaseGroupKey) ? 'Update product in purchase list' : 'Add product to purchase list'}
+                  </Button>
+                  <p>Select another product after adding. Nothing is saved to stock until you finish the whole purchase.</p>
+                </div>
                 {(() => {
+                  if (!selectedPurchaseGroup) return null;
                   const totalQty = (selectedPurchaseGroup?.variants ?? []).reduce(
                     (s, v) => s + (purchaseQtyById[v.id] ?? 0),
                     0,
@@ -721,7 +721,7 @@ export function RecordForm({
                   const totalAmt = totalQty * unit * (1 + taxPct / 100);
                   return (
                     <div className="info-note" style={{ gridColumn: '1 / -1' }}>
-                      Selected Sizes:{' '}
+                      Current product · Selected sizes:{' '}
                       <b>
                         {
                           (selectedPurchaseGroup?.variants ?? []).filter(
@@ -734,11 +734,27 @@ export function RecordForm({
                     </div>
                   );
                 })()}
+                <section className="purchase-batch-list" aria-label="Products in this purchase">
+                  <div className="purchase-batch-title"><strong>Products in this purchase</strong><span>{effectivePurchaseDrafts.length} {effectivePurchaseDrafts.length === 1 ? 'product' : 'products'} · {purchaseLabelCount} {purchaseLabelCount === 1 ? 'piece' : 'pieces'}</span></div>
+                  {!effectivePurchaseDrafts.length && <p className="muted">Enter size quantities, then add products to build one purchase and one QR print batch.</p>}
+                  {effectivePurchaseDrafts.map(draft => {
+                    const group = purchaseGroups.find(group => group.key === draft.groupKey);
+                    const rows = batchPreviewItems.filter(item => draft.quantities[item.productId]);
+                    const pieces = rows.reduce((sum, item) => sum + item.quantity, 0);
+                    return <article className="purchase-batch-row" key={draft.groupKey}>
+                      <div><b>{group?.name ?? 'Product'}</b><small>{group?.variants[0]?.color || ''} · {money(draft.price)} / piece · Tax {draft.tax}%</small><div className="purchase-batch-sizes">{rows.map(item => <span className="badge" key={item.productId}>{item.size || 'Std'} × {item.quantity}</span>)}</div></div>
+                      <div className="purchase-batch-row-total"><b>{money(rows.reduce((sum, item) => sum + item.quantity * item.price * (1 + item.tax / 100), 0))}</b><small>{pieces} pieces{draft.groupKey === purchaseGroupKey ? ' · editing' : ''}</small></div>
+                      <div className="purchase-batch-actions"><button type="button" className="icon-btn" aria-label={`Edit ${group?.name ?? 'product'} in purchase`} onClick={() => selectPurchaseProduct(draft.groupKey)}><Pencil size={17}/></button><button type="button" className="icon-btn" aria-label={`Remove ${group?.name ?? 'product'} from purchase`} onClick={() => {const next = effectivePurchaseDrafts.filter(item => item.groupKey !== draft.groupKey);if(draft.groupKey === purchaseGroupKey)selectPurchaseProduct('', next);else setPurchaseDrafts(next);}}><Trash2 size={17}/></button></div>
+                    </article>;
+                  })}
+                  <div className="purchase-batch-summary"><span>Total purchase ({purchaseLabelCount} pieces)</span><strong>{money(purchaseBatchAmount)}</strong></div>
+                  <p className="muted">The final save includes the quantities currently entered above. All products share the purchase date, supplier and payment status.</p>
+                </section>
                 <div className="purchase-label-section">
-                  <PurchaseQrPreview products={selectedPurchaseGroup?.variants ?? []} counts={purchaseLabels} shopName={db.settings.name}/>
+                  <PurchaseQrPreview products={db.products} counts={purchaseLabels} shopName={db.settings.name}/>
                   <label className="check-label">
                     <input type="checkbox" checked={printPurchaseLabels} onChange={e => setPrintPurchaseLabels(e.target.checked)}/>
-                    Open QR print preview after saving this purchase
+                    Print all products together after the final save
                   </label>
                 </div>
                 {purchaseError && (
@@ -825,12 +841,13 @@ export function RecordForm({
           </>
         )}
       </div>
-      <Button type="submit" className="full">
+      <Button type="submit" className={kind === 'purchase' ? 'full purchase-batch-save' : 'full'}>
         <Check size={17} />{' '}
         {kind === 'return'
           ? 'Record return / exchange'
           : kind === 'purchase' && printPurchaseLabels && purchaseLabelCount > 0
-            ? `Save purchase & prepare ${purchaseLabelCount} QR labels`
+            ? `Save all products & prepare ${purchaseLabelCount} QR labels`
+            : kind === 'purchase' ? 'Save all purchase products'
           : 'Save ' + (kind === 'stock' ? 'stock adjustment' : kind)}
       </Button>
     </form>

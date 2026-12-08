@@ -24,3 +24,7 @@ The shell does not add native face recognition or passkey support; browser-only 
 Run `npm run build`, then `python android-apk/build_apk.py` with Android SDK build-tools 36.0.0, platform android-35, and Android Studio's JBR installed. Override `ANDROID_HOME` and `JAVA_HOME` if needed. Only public VITE Supabase configuration belongs in the client build; never use a service-role key. No Gradle dependency download is used.
 
 The release signing key and its password are in `android-apk/private/`, excluded from Git and source exports. Back up that folder privately. Future APK updates must use the same package ID and signing key with an increased versionCode. Do not send the signing folder to customers or commit it to a repository. The APK itself contains only the public signing certificate.
+
+## Version 1.0.2 - purchase QR labels
+
+The newest APK is `output/android/Hitler-Mens-Wear-POS-v1.0.2.apk` (versionCode 3), signed with the same release key. It adds automatic size-wise purchase QR previews and opens a quantity-matched print batch after saving. For S 10, M 6, L 3 and XL 7, the batch contains 26 labels. Turn off "Open QR print preview after saving this purchase" to save without preparing a print batch. The web source contains the same change; the Vercel website requires its own redeployment.

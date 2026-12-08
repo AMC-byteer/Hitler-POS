@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from './ui';
+import { PurchaseQrPreview } from './PurchaseQrPreview';
+import { purchaseLabelQuantities, labelCopyCount } from './lib/purchase-labels';
 import {
   DEFAULT_PRODUCT_IMAGE,
   groupProductsByName,
@@ -92,6 +94,9 @@ export function RecordForm({
     String(db.settings.gst ?? 0),
   );
   const [purchaseError, setPurchaseError] = useState('');
+  const [printPurchaseLabels, setPrintPurchaseLabels] = useState(true);
+  const purchaseLabels = purchaseLabelQuantities((selectedPurchaseGroup?.variants ?? []).map(product => ({ productId: product.id, quantity: purchaseQtyById[product.id] ?? 0 })));
+  const purchaseLabelCount = labelCopyCount(purchaseLabels);
 
   const field = (
     name: string,
@@ -155,6 +160,7 @@ export function RecordForm({
         data.id = value?.id || crypto.randomUUID();
         if (kind === 'product') {
           data.price = data.mrp;
+          data.stock = value?.id ? Math.max(0, Number(value.stock) || 0) : 0;
           data.category =
             (selectedCategory === '__custom__'
               ? customCategory
@@ -186,7 +192,7 @@ export function RecordForm({
                 ...data,
                 id: crypto.randomUUID(),
                 size: cleanSize,
-                stock: Math.max(0, Number(r.stock) || 0),
+                stock: 0,
                 sku:
                   activeRows.length === 1 && i === 0
                     ? baseSku
@@ -237,7 +243,7 @@ export function RecordForm({
             return;
           }
           setPurchaseError('');
-          onSave({ __multiPurchase: true, items });
+          onSave({ __multiPurchase: true, items, printLabels: printPurchaseLabels });
           return;
         }
         if (kind === 'return') data.sellable = data.sellable === 'on';
@@ -307,7 +313,6 @@ export function RecordForm({
               false,
               `Optional (default 0%)`,
             )}
-            {!multiSize && field('stock', 'Stock quantity', 'number', 10)}
             {field('min', 'Minimum stock', 'number', 5)}
             {canMultiSize && (
               <div className="multi-size-box">
@@ -317,7 +322,7 @@ export function RecordForm({
                     checked={multiSize}
                     onChange={(e) => setMultiSize(e.target.checked)}
                   />
-                  <b>Add multiple sizes & quantities at once (e.g. S, M, L, XL)</b>
+                  <b>Add multiple sizes at once (e.g. S, M, L, XL)</b>
                 </label>
                 {multiSize && (
                   <>
@@ -343,31 +348,12 @@ export function RecordForm({
                             />
                             <b>{row.size}</b>
                           </label>
-                          <input
-                            type="number"
-                            min="0"
-                            aria-label={`Quantity for size ${row.size}`}
-                            disabled={!row.enabled}
-                            value={row.stock}
-                            onChange={(e) =>
-                              setSizeRows((prev) =>
-                                prev.map((x, i) =>
-                                  i === idx
-                                    ? {
-                                        ...x,
-                                        stock: Math.max(
-                                          0,
-                                          Number(e.target.value),
-                                        ),
-                                      }
-                                    : x,
-                                ),
-                              )
-                            }
-                          />
                         </div>
                       ))}
                     </div>
+                    <small className="muted">
+                      Stock starts at 0 for each size — add stock via Purchase Entries or Inventory.
+                    </small>
                     <div className="multi-size-add">
                       <input
                         type="text"
@@ -627,7 +613,9 @@ export function RecordForm({
                                 className={q > 0 ? 'selected-group-row' : ''}
                               >
                                 <td>
-                                  <strong>{v.size || 'Std'}</strong>
+                                  <span className="size-badge">
+                                    {v.size || 'Std'}
+                                  </span>
                                   {v.color ? (
                                     <span className="muted-inline">
                                       {' '}
@@ -746,6 +734,13 @@ export function RecordForm({
                     </div>
                   );
                 })()}
+                <div className="purchase-label-section">
+                  <PurchaseQrPreview products={selectedPurchaseGroup?.variants ?? []} counts={purchaseLabels} shopName={db.settings.name}/>
+                  <label className="check-label">
+                    <input type="checkbox" checked={printPurchaseLabels} onChange={e => setPrintPurchaseLabels(e.target.checked)}/>
+                    Open QR print preview after saving this purchase
+                  </label>
+                </div>
                 {purchaseError && (
                   <div
                     className="form-inline-error"
@@ -834,6 +829,8 @@ export function RecordForm({
         <Check size={17} />{' '}
         {kind === 'return'
           ? 'Record return / exchange'
+          : kind === 'purchase' && printPurchaseLabels && purchaseLabelCount > 0
+            ? `Save purchase & prepare ${purchaseLabelCount} QR labels`
           : 'Save ' + (kind === 'stock' ? 'stock adjustment' : kind)}
       </Button>
     </form>

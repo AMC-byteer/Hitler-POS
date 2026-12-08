@@ -7,7 +7,7 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build && node build-offline.mjs",
     "preview": "vite preview --host 0.0.0.0",
-    "test": "node --experimental-strip-types --test billing.test.mjs cloud-session.test.mjs supabase-load.test.mjs"
+    "test": "node --experimental-strip-types --test billing.test.mjs cloud-session.test.mjs supabase-load.test.mjs purchase-labels.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.6",

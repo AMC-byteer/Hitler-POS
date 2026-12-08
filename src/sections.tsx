@@ -2831,7 +2831,9 @@ export function ProductGroupTables({
                                     <b>{vIdx + 1}</b>
                                   </td>
                                   <td>
-                                    <b>{v.size || '—'}</b>
+                                    <span className="size-badge">
+                                      {v.size || '—'}
+                                    </span>
                                   </td>
                                   <td>{v.color || '—'}</td>
                                   <td className="muted">{v.sku}</td>
@@ -2993,10 +2995,10 @@ export function ProductGroupTables({
                   {g.variants.map((v) => (
                     <div key={v.id} className="mobile-size-row">
                       <div className="mobile-size-meta">
-                        <b>
-                          {v.size || 'Std'}
-                          {v.color ? ` · ${v.color}` : ''}
-                        </b>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="size-badge">{v.size || 'Std'}</span>
+                          {v.color ? <b>{v.color}</b> : null}
+                        </div>
                         <small>
                           {v.sku} · Cost {money(v.cost)} · MRP{' '}
                           {money(Math.max(v.mrp || v.price, v.price))}

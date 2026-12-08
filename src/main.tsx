@@ -57,6 +57,7 @@ import {
   Cell,
 } from 'recharts';
 import QRCode from 'qrcode';
+import { purchaseLabelQuantities, labelCopyCount, expandLabelCopies } from './lib/purchase-labels';
 import {
   load,
   seed,
@@ -161,6 +162,8 @@ function App() {
   const [endDate, setEndDate] = useState('');
   const [payFilter, setPayFilter] = useState('All payments');
   const [selected, setSelected] = useState<string[]>([]);
+  const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
+  const [labelQrLoading, setLabelQrLoading] = useState(false);
   const [labelSize, setLabelSize] = useState('50 × 30 mm');
   const [labelPrice, setLabelPrice] = useState(true);
   const [role, setRole] = useState<Role>(() => {
@@ -688,7 +691,9 @@ function App() {
   }, [modal]);
 
   useEffect(() => {
-    if (page === 'QR Labels')
+    let active = true;
+    if (page === 'QR Labels' || modal === 'labels') {
+      setLabelQrLoading(true);
       Promise.all(
         db.products
           .filter((p) => selected.includes(p.id))
@@ -696,8 +701,12 @@ function App() {
             p.id,
             await QRCode.toDataURL(p.sku, { width: 220, margin: 1 }),
           ]),
-      ).then((entries) => setQrs(Object.fromEntries(entries)));
-  }, [selected, page, db.products]);
+      ).then((entries) => { if (active) setQrs(Object.fromEntries(entries)); })
+        .catch(() => { if (active) { setQrs({}); notify('QR labels could not be generated. Please reopen the preview to retry.'); } })
+        .finally(() => { if (active) setLabelQrLoading(false); });
+    }
+    return () => { active = false; };
+  }, [selected, page, modal, db.products]);
 
   useEffect(() => {
     if (modal === 'checkout' && payment === 'UPI')
@@ -2568,11 +2577,10 @@ function App() {
                         all
                       </Button>
                       <Button
-                        onClick={() =>
-                          selected.length
-                            ? setModal('labels')
-                            : notify('Select at least one product')
-                        }
+                        onClick={() => {
+                          setPurchaseLabelBatch(null);
+                          selected.length ? setModal('labels') : notify('Select at least one product');
+                        }}
                       >
                         <Printer size={17} /> Print labels ({selected.length})
                       </Button>
@@ -4161,18 +4169,22 @@ function App() {
           onClose={() => setModal('')}
           wide
         >
-          <p className="muted">{labelSize} · Set printer scaling to 100%.</p>
+          <p className="muted">{labelSize} · {purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels · Set printer scaling to 100%.</p>
+          <div className="label-print-controls">
+            <label>Label size<select value={labelSize} onChange={e => setLabelSize(e.target.value)}><option>50 × 30 mm</option><option>70 × 40 mm</option><option>100 × 50 mm</option></select></label>
+            <label className="check-label"><input type="checkbox" checked={labelPrice} onChange={e => setLabelPrice(e.target.checked)}/> Show selling price</label>
+          </div>
+          {purchaseLabelBatch && <div className="purchase-print-breakdown">{db.products.filter(product => purchaseLabelBatch[product.id]).map(product => <span className="badge" key={product.id}>{product.size || 'Std'} · {product.color} × {purchaseLabelBatch[product.id]}</span>)}</div>}
           <div className="labels-print">
-            {db.products
-              .filter((p) => selected.includes(p.id))
-              .map((p) => (
+            {expandLabelCopies(db.products.filter(p => selected.includes(p.id)), purchaseLabelBatch ?? Object.fromEntries(selected.map(id => [id, 1])))
+              .map(({ product: p, copy }) => (
                 <div
                   className="print-label"
                   style={{
                     width: labelSize.split(' × ')[0] + 'mm',
                     minHeight: labelSize.split(' × ')[1],
                   }}
-                  key={p.id}
+                  key={`${p.id}-${copy}`}
                 >
                   <b>{db.settings.name}</b>
                   <div>
@@ -4189,8 +4201,8 @@ function App() {
                 </div>
               ))}
           </div>
-          <Button className="full" onClick={() => window.print()}>
-            <Printer size={17} /> Print labels
+          <Button className="full" disabled={labelQrLoading || !selected.length || selected.some(id => !qrs[id])} onClick={() => window.print()}>
+            <Printer size={17} /> {labelQrLoading ? 'Preparing QR labels…' : `Print ${purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels`}
           </Button>
         </Modal>
       )}
@@ -4252,7 +4264,7 @@ function App() {
                     : `${edit ? 'Edit' : 'Add'} ${modal}`
           }
           onClose={() => setModal('')}
-          wide={modal === 'product'}
+          wide={modal === 'product' || modal === 'purchase'}
         >
           <Suspense fallback={<div className="empty">Loading form…</div>}>
             <RecordForm
@@ -4404,7 +4416,12 @@ function App() {
                       }),
                       movements: [...newMovements, ...s.movements],
                     }));
-                    setModal('');
+                    if (data.printLabels) {
+                      const counts = purchaseLabelQuantities(data.items);
+                      setPurchaseLabelBatch(counts);
+                      setSelected(Object.keys(counts));
+                      setModal('labels');
+                    } else setModal('');
                     setEdit(null);
                     const totalQty = data.items.reduce(
                       (sum: number, i: any) => sum + i.quantity,
@@ -4627,7 +4644,7 @@ function App() {
                   return (
                     <tr key={v.id}>
                       <td>
-                        <b>{v.size || 'Std'}</b>
+                        <span className="size-badge">{v.size || 'Std'}</span>
                       </td>
                       <td>{v.color || '—'}</td>
                       <td>{money(mrp)}</td>

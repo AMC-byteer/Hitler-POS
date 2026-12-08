@@ -381,11 +381,14 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 
 /* Product & Inventory grouped table + size-wise quantity breakdown */
 .selected-group-row{background:var(--green-soft)!important}
-.size-chip-row{display:flex;flex-wrap:wrap;gap:5px;max-width:290px}
-.size-qty-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;background:var(--soft);border:1px solid var(--border);font-size:11px;color:var(--text);white-space:nowrap}
-.size-qty-pill b{color:var(--accent)}
-.size-qty-pill.warn{background:#fef3c7;border-color:#fde68a}
-.size-qty-pill.warn b{color:#92400e}
+.size-chip-row{display:flex;flex-wrap:wrap;gap:6px;max-width:320px}
+.size-badge{display:inline-flex;align-items:center;justify-content:center;min-width:44px;padding:6px 14px;border-radius:8px;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;font-size:15px;font-weight:800;letter-spacing:.4px;line-height:1.15;white-space:nowrap}
+[data-theme=dark] .size-badge{background:#1e2a4a;color:#c7d2fe;border-color:#374775}
+.size-qty-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:6px;background:#eef2ff;border:1px solid #c7d2fe;font-size:12px;font-weight:700;color:#3730a3;white-space:nowrap}
+.size-qty-pill b{color:var(--accent);font-weight:800}
+[data-theme=dark] .size-qty-pill{background:#1e2a4a;border-color:#374775;color:#c7d2fe}
+.size-qty-pill.warn{background:#fef3c7;border-color:#fde68a;color:#78350f}
+.size-qty-pill.warn b{color:#b45309}
 .expanded-size-row>td{padding:12px 18px!important;background:#f9fbfa!important;border-bottom:2px solid var(--border)!important;cursor:default!important}
 .size-subpanel{background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden}
 .size-subpanel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:var(--soft);border-bottom:1px solid var(--border);flex-wrap:wrap}
@@ -429,3 +432,4 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 .muted-inline{font-size:11px;color:var(--muted);font-weight:500}
 .form-inline-error{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:600}
 .cloud-error{border:1px solid #efb8b8;background:#fff2f2;color:#8e2424;border-radius:12px;padding:18px;margin:0 0 20px;overflow-wrap:anywhere}.cloud-error p{font-size:13px;margin:9px 0}.cloud-error .btn{margin-top:9px}[data-theme=dark] .cloud-error{background:#3c2222;color:#ffd5d5;border-color:#784343}
+.purchase-label-section{grid-column:1/-1;min-width:0;display:grid;gap:16px}.purchase-qr-preview{border:1px solid var(--border);border-radius:12px;background:var(--soft);padding:18px;min-width:0}.purchase-qr-heading{display:flex;gap:12px;align-items:flex-start;margin-bottom:16px}.purchase-qr-heading>svg{flex-shrink:0;color:var(--accent)}.purchase-qr-heading strong{font-size:15px}.purchase-qr-heading p{font-size:12px;color:var(--muted);margin-top:5px}.purchase-qr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.purchase-qr-card{padding:12px;border:1px solid var(--border);background:var(--card);border-radius:10px;display:flex;gap:12px;align-items:center;min-width:0}.purchase-qr-card>img,.purchase-qr-placeholder{width:84px;height:84px;background:#fff;border-radius:6px;flex-shrink:0}.purchase-qr-placeholder{display:grid;place-items:center;color:#64748b;font-size:10px}.purchase-qr-card>div{min-width:0;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}.purchase-qr-card b{font-size:12px}.purchase-qr-card small,.purchase-qr-card span{font-size:11px}.purchase-qr-card .badge{align-self:flex-start;font-weight:600}.purchase-qr-preview>p{font-size:11px;margin-top:14px}.purchase-print-breakdown{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.label-print-controls{display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin:18px 0}.label-print-controls label{font-size:12px}@media(max-width:600px){.purchase-qr-grid{grid-template-columns:1fr}.purchase-qr-preview{padding:14px}.purchase-qr-card>img{width:90px;height:90px}.purchase-label-section>.check-label{font-size:12px!important;align-items:flex-start}.purchase-qr-preview strong{font-size:14px}}@media print{.purchase-print-breakdown,.label-print-controls{display:none!important}}

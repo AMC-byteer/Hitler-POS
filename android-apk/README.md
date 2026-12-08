@@ -42,3 +42,11 @@ The purchase size table now shows **Stock**, **New Quantity**, and **Current Sto
 ## Version 1.0.5 - purchase navigation
 
 Purchase Entries now appears directly after Products in the sidebar and owner module list. Package: `output/android/Hitler-Mens-Wear-POS-v1.0.5.apk`, versionCode 6; install over the existing app.
+
+## Version 1.0.6 - purchase date calendar and historical reports
+
+Open **Purchase calendar** from Purchase Entries. Select a recorded year and month, then a highlighted purchase date. Only dates with purchases are selectable. Other search/date/payment filters do not hide the calendar archive. Choosing a date resets search/payment filters, filters the report to that business day, and expands the date's itemized purchases. **Show all dates** returns to the archive. Month arrows skip months without purchases, and **Jump to latest purchase month** returns to the newest records.
+
+Cloud purchase loading now fetches every page, so older years are not hidden by the database API's default row limit. Local business-day matching includes early morning and late night purchases correctly. No database migration is needed.
+
+Package: `output/android/Hitler-Mens-Wear-POS-v1.0.6.apk`, versionCode 7, same signing key. Install over the previous app.

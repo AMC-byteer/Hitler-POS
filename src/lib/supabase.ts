@@ -38,7 +38,7 @@ export function isSupabaseConfigured(): boolean {
  */
 export async function supabaseRequest<T>(
   path: string,
-  options: RequestInit & { accessToken?: string } = {},
+  options: RequestInit & { accessToken?: string; onResponse?: (response: Response) => void } = {},
 ): Promise<T> {
   const { url, anonKey } = getSupabaseConfig();
   if (!url || !anonKey) {
@@ -46,7 +46,7 @@ export async function supabaseRequest<T>(
       'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local.',
     );
   }
-  const { accessToken, headers, ...rest } = options;
+  const { accessToken, headers, onResponse, ...rest } = options;
   const res = await fetch(`${url}${path}`, {
     ...rest,
     headers: {
@@ -60,6 +60,7 @@ export async function supabaseRequest<T>(
     const body = await res.text();
     throw new Error(`Supabase error (${res.status}) for ${path.split('?')[0]}: ${body || res.statusText}`);
   }
+  onResponse?.(res);
   if (res.status === 204 || res.status === 205) return undefined as T;
   const text = await res.text();
   if (!text.trim()) return undefined as T;
@@ -644,6 +645,28 @@ export async function loadStoreFromSupabase(
 ): Promise<Partial<State> & { loadWarnings: string[] }> {
   const loadWarnings: string[] = [];
   const read = (path: string) => readCloudTable(path.split('?')[0], () => supabaseRequest<Record<string, any>[]>(path, { accessToken }), loadWarnings);
+  const readPurchaseArchive = (path: string) => readCloudTable('/rest/v1/purchases', async () => {
+    const records: Record<string, any>[] = [];
+    const pageSize = 500;
+    let offset = 0;
+    let total: number | undefined;
+    while (true) {
+      const page = await supabaseRequest<Record<string, any>[]>(`${path}&limit=${pageSize}&offset=${offset}`, {
+        accessToken,
+        headers: offset === 0 ? { Prefer: 'count=exact' } : undefined,
+        onResponse: response => {
+          const count = response.headers.get('content-range')?.match(/\/(\d+)$/)?.[1];
+          if (count !== undefined) total = Number(count);
+        },
+      });
+      if (!page.length) break;
+      records.push(...page);
+      offset += page.length;
+      // Content-Range also handles projects configured with a smaller server row cap.
+      if (total !== undefined ? offset >= total : page.length < pageSize) break;
+    }
+    return records;
+  }, loadWarnings);
   const q = `owner_id=eq.${encodeURIComponent(ownerId)}`;
   const [
     settingsRows,
@@ -668,7 +691,7 @@ export async function loadStoreFromSupabase(
     read(`/rest/v1/sales?${q}&select=*,sale_items(*)&order=date.desc`),
     read(`/rest/v1/returns?${q}&order=date.desc`),
     read(`/rest/v1/expenses?${q}&order=date.desc`),
-    read(`/rest/v1/purchases?${q}&order=date.desc`),
+    readPurchaseArchive(`/rest/v1/purchases?${q}&order=date.desc,id.asc`),
     read(`/rest/v1/stock_movements?${q}&order=date.desc`),
     read(`/rest/v1/held_bills?${q}&order=created_at.desc`),
   ]);

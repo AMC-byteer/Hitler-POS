@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import {
   Camera,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -50,6 +51,8 @@ import {
   signUpOwnerWithSupabase,
 } from './lib/supabase';
 import { Button } from './ui';
+import { PurchaseCalendar } from './PurchaseCalendar';
+import { purchaseDateKey, purchaseMatchesRange } from './lib/purchase-calendar';
 
 export function LoginScreen({
   db,
@@ -3076,12 +3079,6 @@ function purchaseRowTotal(p: PurchaseRecord): number {
   return qty * price * (1 + tax / 100);
 }
 
-function purchaseDateKey(dateStr: string): string {
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return String(dateStr || '').slice(0, 10) || 'Unknown';
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function formatPurchaseDateLabel(dateKey: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return dateKey;
   const d = new Date(`${dateKey}T12:00:00`);
@@ -3122,12 +3119,14 @@ export function PurchaseEntriesView({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Paid' | 'Unpaid'>('All');
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const selectedReportDate = period === 'Custom' && startDate && startDate === endDate ? startDate : '';
 
   const productById = new Map(products.map((pr) => [pr.id, pr]));
 
   const filtered = purchases
     .filter((p) => {
-      if (!dateMatches(p.date)) return false;
+      if (period === 'Custom' ? !purchaseMatchesRange(p.date, startDate, endDate) : !dateMatches(p.date)) return false;
       if (statusFilter === 'Paid' && p.unpaid) return false;
       if (statusFilter === 'Unpaid' && !p.unpaid) return false;
       const q = search.trim().toLowerCase();
@@ -3243,7 +3242,14 @@ export function PurchaseEntriesView({
         <Button onClick={onNewPurchase}>
           <Plus size={17} /> New purchase entry
         </Button>
+        <Button variant="outline" onClick={() => setCalendarOpen(true)}><CalendarDays size={17}/> Purchase calendar</Button>
       </div>
+
+      {calendarOpen && <PurchaseCalendar purchases={purchases} selectedDate={selectedReportDate} onClose={() => setCalendarOpen(false)} onSelect={date => {
+        setPeriod('Custom'); setStartDate(date); setEndDate(date);
+        setSearch(''); setStatusFilter('All'); setExpandedDate(date); setCalendarOpen(false);
+      }}/>}
+      {selectedReportDate && <div className="purchase-calendar-report" role="status"><div><CalendarDays size={21}/><div><strong>Purchase report · {formatPurchaseDateLabel(selectedReportDate)}</strong><small>{filtered.length} {filtered.length === 1 ? 'entry' : 'entries'} · {totalQty} pieces · {money(totalAmount)}</small></div></div><Button variant="outline" onClick={() => {setPeriod('All');setStartDate('');setEndDate('');setExpandedDate(null);}}>Show all dates</Button></div>}
 
       <section className="kpi-grid">
         <div className="card kpi">

@@ -35,3 +35,23 @@ test('cloud upsert handles empty HTTP 201 PostgREST responses without Unexpected
     },'signed-owner-token');
   }finally{globalThis.fetch=original;}
 });
+
+test('purchase archive retrieves older years beyond a server-limited first page',async()=>{
+  const original=globalThis.fetch;const offsets=[];
+  const records=Array.from({length:5},(_,i)=>({id:'purchase-'+i,date:i===4?'2021-07-14':'2026-12-08',quantity:1,price:100,product:'Oxford Shirt'}));
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url);
+    assert.equal(options.headers.Authorization,'Bearer signed-owner-token');
+    if(!path.pathname.endsWith('/purchases'))return Response.json([]);
+    assert.equal(path.searchParams.get('owner_id'),'eq.owner-123');
+    assert.equal(path.searchParams.get('order'),'date.desc,id.asc');
+    const offset=Number(path.searchParams.get('offset'));offsets.push(offset);
+    const page=records.slice(offset,offset+2);
+    return Response.json(page,{headers:{'content-range':`${offset}-${offset+page.length-1}/${records.length}`}});
+  };
+  try{
+    const result=await loadStoreFromSupabase('owner-123','signed-owner-token');
+    assert.deepEqual(offsets,[0,2,4]);assert.equal(result.purchases.length,5);
+    assert.equal(result.purchases.at(-1).date,'2021-07-14');assert.deepEqual(result.loadWarnings,[]);
+  }finally{globalThis.fetch=original;}
+});

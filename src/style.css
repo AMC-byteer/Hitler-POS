@@ -346,4 +346,8 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
   .kpi-grid.five .kpi{padding:14px 13px}
   .kpi-grid.five .kpi>strong{font-size:21px}
 }
+
+.badge.stock-badge{font-size:12.5px;font-weight:700;padding:5px 10px;min-width:34px;justify-content:center;border-radius:6px;line-height:1.2;color:#047857}
+.badge.stock-badge.amber{color:#92400e}
+.badge.stock-badge.neutral{color:var(--text)}
 .cloud-error{border:1px solid #efb8b8;background:#fff2f2;color:#8e2424;border-radius:12px;padding:18px;margin:0 0 20px;overflow-wrap:anywhere}.cloud-error p{font-size:13px;margin:9px 0}.cloud-error .btn{margin-top:9px}[data-theme=dark] .cloud-error{background:#3c2222;color:#ffd5d5;border-color:#784343}

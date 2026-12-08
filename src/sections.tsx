@@ -1711,8 +1711,8 @@ export function ThreePriceReportTables({
               Item-wise stock & sales report · {period}
             </h3>
             <p>
-              Items, Stock, {soldColLabel}, Remaining stock, MRP, Discount,
-              Sale price, Purchase price & Profit amount (with totals row).
+              Items, Stock, {soldColLabel}, Remaining stock, Purchase price,
+              MRP, Discount, Sale price & Profit amount (with totals row).
             </p>
           </div>
           <Button
@@ -1727,10 +1727,10 @@ export function ThreePriceReportTables({
                   Stock: r.stock,
                   [soldColLabel]: r.soldQty,
                   Remaining_Stock: r.remainingStock,
+                  Purchase_Price: r.purchasePrice,
                   MRP: r.mrp,
                   Discount: r.discount,
                   Sale_Price: r.salePrice,
-                  Purchase_Price: r.purchasePrice,
                   Profit_Amount: r.profitAmount,
                 })),
                 'item-sales-stock-report.csv',
@@ -1748,10 +1748,10 @@ export function ThreePriceReportTables({
                 <th>Stock</th>
                 <th>{soldColLabel}</th>
                 <th>Remaining stock</th>
+                <th>Purchase price</th>
                 <th>MRP</th>
                 <th>Discount</th>
                 <th>Sale price</th>
-                <th>Purchase price</th>
                 <th>Profit amount</th>
               </tr>
             </thead>
@@ -1767,23 +1767,25 @@ export function ThreePriceReportTables({
                   </td>
                   <td>{r.stock}</td>
                   <td>
-                    <span className={`badge ${r.soldQty > 0 ? '' : 'neutral'}`}>
+                    <span
+                      className={`badge stock-badge ${r.soldQty > 0 ? '' : 'neutral'}`}
+                    >
                       {r.soldQty}
                     </span>
                   </td>
                   <td>
                     <span
-                      className={`badge ${r.remainingStock <= 5 ? 'amber' : ''}`}
+                      className={`badge stock-badge ${r.remainingStock <= 5 ? 'amber' : ''}`}
                     >
                       {r.remainingStock}
                     </span>
                   </td>
+                  <td>{money(r.purchasePrice)}</td>
                   <td>{money(r.mrp)}</td>
                   <td className="amber">− {money(r.discount)}</td>
                   <td>
                     <b className="green">{money(r.salePrice)}</b>
                   </td>
-                  <td>{money(r.purchasePrice)}</td>
                   <td>
                     <b className={r.profitAmount < 0 ? 'amber' : 'green'}>
                       {money(r.profitAmount)}
@@ -1808,6 +1810,9 @@ export function ThreePriceReportTables({
                     <b>{filteredItemTotals.remainingStock}</b>
                   </td>
                   <td>
+                    <b>{money(filteredItemTotals.purchasePrice)}</b>
+                  </td>
+                  <td>
                     <b>{money(filteredItemTotals.mrp)}</b>
                   </td>
                   <td className="amber">
@@ -1815,9 +1820,6 @@ export function ThreePriceReportTables({
                   </td>
                   <td className="green">
                     <b>{money(filteredItemTotals.salePrice)}</b>
-                  </td>
-                  <td>
-                    <b>{money(filteredItemTotals.purchasePrice)}</b>
                   </td>
                   <td
                     className={
@@ -1933,8 +1935,8 @@ export function ThreePriceReportTables({
           <div>
             <h3>Sales return report · {period}</h3>
             <p>
-              Items, Stock, {returnColLabel}, Remaining stock, MRP, Discount,
-              Sale price, Purchase price & Profit amount (with totals row).
+              Items, Stock, {returnColLabel}, Remaining stock, Purchase price,
+              MRP, Discount, Sale price & Profit amount (with totals row).
             </p>
           </div>
           <Button
@@ -1948,10 +1950,10 @@ export function ThreePriceReportTables({
                   Stock: r.stock,
                   [returnColLabel]: r.returnQty,
                   Remaining_Stock: r.remainingStock,
+                  Purchase_Price: r.purchasePrice,
                   MRP: r.mrp,
                   Discount: r.discount,
                   Sale_Price: r.salePrice,
-                  Purchase_Price: r.purchasePrice,
                   Profit_Amount: r.profitAmount,
                 })),
                 'sales-return-report.csv',
@@ -1969,10 +1971,10 @@ export function ThreePriceReportTables({
                 <th>Stock</th>
                 <th>{returnColLabel}</th>
                 <th>Remaining stock</th>
+                <th>Purchase price</th>
                 <th>MRP</th>
                 <th>Discount</th>
                 <th>Sale price</th>
-                <th>Purchase price</th>
                 <th>Profit amount</th>
               </tr>
             </thead>
@@ -1988,15 +1990,23 @@ export function ThreePriceReportTables({
                   </td>
                   <td>{r.stock}</td>
                   <td>
-                    <span className="badge amber">{r.returnQty}</span>
+                    <span className="badge stock-badge amber">
+                      {r.returnQty}
+                    </span>
                   </td>
-                  <td>{r.remainingStock}</td>
+                  <td>
+                    <span
+                      className={`badge stock-badge ${r.remainingStock <= 5 ? 'amber' : ''}`}
+                    >
+                      {r.remainingStock}
+                    </span>
+                  </td>
+                  <td>{money(r.purchasePrice)}</td>
                   <td>{money(r.mrp)}</td>
                   <td className="amber">− {money(r.discount)}</td>
                   <td>
                     <b>{money(r.salePrice)}</b>
                   </td>
-                  <td>{money(r.purchasePrice)}</td>
                   <td>
                     <b className={r.profitAmount < 0 ? 'amber' : ''}>
                       {money(r.profitAmount)}
@@ -2021,6 +2031,9 @@ export function ThreePriceReportTables({
                     <b>{filteredReturnTotals.remainingStock}</b>
                   </td>
                   <td>
+                    <b>{money(filteredReturnTotals.purchasePrice)}</b>
+                  </td>
+                  <td>
                     <b>{money(filteredReturnTotals.mrp)}</b>
                   </td>
                   <td className="amber">
@@ -2028,9 +2041,6 @@ export function ThreePriceReportTables({
                   </td>
                   <td>
                     <b>{money(filteredReturnTotals.salePrice)}</b>
-                  </td>
-                  <td>
-                    <b>{money(filteredReturnTotals.purchasePrice)}</b>
                   </td>
                   <td>
                     <b>{money(filteredReturnTotals.profitAmount)}</b>
@@ -2114,11 +2124,11 @@ export function ThreePriceReportTables({
                     Invoice: s.id,
                     Date: s.date,
                     Customer: s.customer,
+                    Purchase_Price: purchasePrice,
                     Qty: s.items.reduce((q, l) => q + l.qty, 0),
                     MRP: a.mrp,
                     Discount: a.discount,
                     After_Discount_Sale_Amount: a.afterDiscount,
-                    Purchase_Price: purchasePrice,
                     Profit_Amount: profitAmount,
                     Payment: s.payment,
                   };
@@ -2160,11 +2170,11 @@ export function ThreePriceReportTables({
               <tr>
                 <th>Invoice</th>
                 <th>Customer & date</th>
+                <th>Purchase price</th>
                 <th>Qty</th>
                 <th>MRP</th>
                 <th>Discount</th>
                 <th>After Discount Amount</th>
-                <th>Purchase price</th>
                 <th>Profit amount</th>
               </tr>
             </thead>
@@ -2194,13 +2204,13 @@ export function ThreePriceReportTables({
                         })}
                       </small>
                     </td>
+                    <td>{money(purchasePrice)}</td>
                     <td>{qty}</td>
                     <td>{money(a.mrp)}</td>
                     <td className="amber">− {money(a.discount)}</td>
                     <td>
                       <b className="green">{money(a.afterDiscount)}</b>
                     </td>
-                    <td>{money(purchasePrice)}</td>
                     <td>
                       <b className={profitAmount < 0 ? 'amber' : 'green'}>
                         {money(profitAmount)}
@@ -2217,6 +2227,9 @@ export function ThreePriceReportTables({
                     <b>Total ({sales.length} invoices)</b>
                   </td>
                   <td>
+                    <b>{money(invoiceTotals.purchasePrice)}</b>
+                  </td>
+                  <td>
                     <b>{invoiceTotals.qty}</b>
                   </td>
                   <td>
@@ -2227,9 +2240,6 @@ export function ThreePriceReportTables({
                   </td>
                   <td className="green">
                     <b>{money(invoiceTotals.afterDiscount)}</b>
-                  </td>
-                  <td>
-                    <b>{money(invoiceTotals.purchasePrice)}</b>
                   </td>
                   <td
                     className={

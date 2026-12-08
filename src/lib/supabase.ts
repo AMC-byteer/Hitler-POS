@@ -61,12 +61,13 @@ export async function supabaseRequest<T>(
     throw new Error(`Supabase error (${res.status}) for ${path.split('?')[0]}: ${body || res.statusText}`);
   }
   if (res.status === 204 || res.status === 205) return undefined as T;
-  if (typeof res.text === 'function') {
-    const text = await res.text();
-    if (!text.trim()) return undefined as T;
+  const text = await res.text();
+  if (!text.trim()) return undefined as T;
+  try {
     return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Invalid JSON response (${res.status}) from ${path.split('?')[0]}`);
   }
-  return (await res.json()) as T;
 }
 
 export const supabaseMappers = {

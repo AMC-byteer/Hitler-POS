@@ -1042,10 +1042,10 @@ function App() {
                 <th>Invoice</th>
                 <th>Customer</th>
                 <th>Date & time</th>
+                <th>Purchase price</th>
                 <th>MRP</th>
                 <th>Discount</th>
                 <th>After Discount</th>
-                <th>Purchase price</th>
                 <th>Profit amount</th>
                 <th>Payment</th>
                 <th>Status</th>
@@ -1086,12 +1086,12 @@ function App() {
                         })}
                       </small>
                     </td>
+                    <td>{money(a.purchasePrice)}</td>
                     <td>{money(a.mrp)}</td>
                     <td className="amber">− {money(a.discount)}</td>
                     <td>
                       <b className="green">{money(a.afterDiscount)}</b>
                     </td>
-                    <td>{money(a.purchasePrice)}</td>
                     <td>
                       <b className={a.profitAmount < 0 ? 'amber' : 'green'}>
                         {money(a.profitAmount)}
@@ -1166,6 +1166,10 @@ function App() {
                 </div>
                 <div className="mobile-metric-grid">
                   <div>
+                    <small>Purchase</small>
+                    <b>{money(a.purchasePrice)}</b>
+                  </div>
+                  <div>
                     <small>MRP</small>
                     <b>{money(a.mrp)}</b>
                   </div>
@@ -1176,10 +1180,6 @@ function App() {
                   <div>
                     <small>After Disc</small>
                     <b className="green">{money(a.afterDiscount)}</b>
-                  </div>
-                  <div>
-                    <small>Purchase</small>
-                    <b>{money(a.purchasePrice)}</b>
                   </div>
                   <div>
                     <small>Profit</small>
@@ -2986,7 +2986,16 @@ function App() {
 
               {page === 'Reports' && !isStaff && (
                 <>
-                  <div className="kpi-grid">
+                  <div className="kpi-grid five">
+                    {kpi(
+                      'Purchase amount',
+                      money(salesPurchaseAmount),
+                      Boxes,
+                      purchaseEntriesSum > 0
+                        ? `Stock bills ${money(purchaseEntriesSum)}`
+                        : `${soldUnitsCount} pcs sold cost`,
+                      'amber',
+                    )}
                     {kpi(
                       '1. Total MRP',
                       money(salesMrp),
@@ -4509,7 +4518,24 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
-if ('serviceWorker' in navigator && !(window as Window & { __KYNTRIX_ANDROID_BUNDLED__?: boolean }).__KYNTRIX_ANDROID_BUNDLED__)
-  window.addEventListener('load', () =>
-    navigator.serviceWorker.register('/sw.js').catch(() => {}),
-  );
+if ('serviceWorker' in navigator && !(window as Window & { __KYNTRIX_ANDROID_BUNDLED__?: boolean }).__KYNTRIX_ANDROID_BUNDLED__) {
+  window.addEventListener('load', () => {
+    const isDev = Boolean(
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV,
+    );
+    if (isDev) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if ('caches' in window) {
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .catch(() => {});
+      }
+      return;
+    }
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}

@@ -42,11 +42,48 @@ export function RecordForm({
   onSave: (d: any) => void;
 }) {
   const [image, setImage] = useState(value?.image || '');
-  const [returnId, setReturnId] = useState(
-    value?.items?.[0]?.product.id || '',
-  );
   const [exchange, setExchange] = useState('');
-  const [qty, setQty] = useState(1);
+  const returnableLines = (() => {
+    if (kind !== 'return' || !Array.isArray(value?.items)) return [];
+    const grouped = new Map<
+      string,
+      {
+        product: Line['product'];
+        billedQty: number;
+        alreadyReturned: number;
+        returnable: number;
+      }
+    >();
+    for (const l of value.items as Line[]) {
+      const pid = l.product.id;
+      const cur = grouped.get(pid);
+      if (cur) {
+        cur.billedQty += l.qty;
+      } else {
+        const already = Number(value.returned?.[pid] || 0);
+        grouped.set(pid, {
+          product: l.product,
+          billedQty: l.qty,
+          alreadyReturned: already,
+          returnable: 0,
+        });
+      }
+    }
+    return [...grouped.values()].map((g) => ({
+      ...g,
+      returnable: Math.max(0, g.billedQty - g.alreadyReturned),
+    }));
+  })();
+  const [returnQtyById, setReturnQtyById] = useState<Record<string, number>>(
+    () => {
+      if (kind !== 'return' || !Array.isArray(value?.items)) return {};
+      const firstItem = (value.items as Line[]).find(
+        (l) => l.qty - Number(value.returned?.[l.product.id] || 0) > 0,
+      );
+      return firstItem ? { [firstItem.product.id]: 1 } : {};
+    },
+  );
+  const [returnError, setReturnError] = useState('');
   const categoryOptions = [
     ...new Set([
       ...DEFAULT_CATEGORIES,
@@ -248,7 +285,38 @@ export function RecordForm({
           onSave({ __multiPurchase: true, items, printLabels: printPurchaseLabels });
           return;
         }
-        if (kind === 'return') data.sellable = data.sellable === 'on';
+        if (kind === 'customer') {
+          const cleanPhone = String(data.phone ?? '').trim();
+          data.phone = cleanPhone;
+          data.name = String(data.name ?? '').trim() || cleanPhone;
+          data.email = String(data.email ?? '').trim();
+          data.address = String(data.address ?? '').trim();
+        }
+        if (kind === 'return') {
+          const selectedItems = returnableLines
+            .map((r) => ({
+              productId: r.product.id,
+              qty: Math.min(
+                r.returnable,
+                Math.max(0, Math.floor(Number(returnQtyById[r.product.id] ?? 0))),
+              ),
+            }))
+            .filter((x) => x.qty > 0);
+          if (!selectedItems.length) {
+            setReturnError('Select at least one product and enter return quantity.');
+            return;
+          }
+          setReturnError('');
+          onSave({
+            __multiReturn: true,
+            items: selectedItems,
+            reason: String(data.reason || 'Size issue'),
+            method: String(data.method || 'Cash'),
+            sellable: data.sellable === 'on',
+            exchange: String(data.exchange || ''),
+          });
+          return;
+        }
         if (kind === 'staff') {
           data.active = data.active === 'on';
           data.faceEnrolled = value?.faceEnrolled ?? false;
@@ -433,15 +501,42 @@ export function RecordForm({
             </label>
           </>
         )}
-        {(kind === 'customer' || kind === 'supplier') && (
+        {kind === 'customer' && (
+          <>
+            {field(
+              'phone',
+              'Mobile number *',
+              'tel',
+              '',
+              true,
+              'Enter 10-digit mobile number',
+            )}
+            {field(
+              'name',
+              'Customer name (optional)',
+              'text',
+              '',
+              false,
+              'Optional (defaults to mobile number)',
+            )}
+            {field('email', 'Email (optional)', 'email', '', false, 'Optional')}
+            {field(
+              'address',
+              'Address (optional)',
+              'text',
+              '',
+              false,
+              'Optional',
+            )}
+          </>
+        )}
+        {kind === 'supplier' && (
           <>
             {field('name', 'Name')}
             {field('phone', 'Mobile number', 'tel')}
-            {kind === 'customer'
-              ? field('email', 'Email', 'email', '', false)
-              : field('company', 'Company')}
+            {field('company', 'Company')}
             {field('address', 'Address', 'text', '', false)}
-            {kind === 'supplier' && field('gstin', 'GSTIN', 'text', '', false)}
+            {field('gstin', 'GSTIN', 'text', '', false)}
           </>
         )}
         {kind === 'staff' && (
@@ -776,37 +871,135 @@ export function RecordForm({
         )}
         {kind === 'return' && (
           <>
-            <label>
-              Return product
-              <select
-                name="product"
-                value={returnId}
-                onChange={(e) => setReturnId(e.target.value)}
-              >
-                {value.items.map((l: Line) => (
-                  <option key={l.product.id} value={l.product.id}>
-                    {l.product.name} · {l.product.size} (
-                    {l.qty - (value.returned?.[l.product.id] || 0)} returnable)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Return quantity
-              <input
-                name="qty"
-                type="number"
-                min="1"
-                step="1"
-                value={qty}
-                onChange={(e) => setQty(Number(e.target.value))}
-                max={
-                  (value.items.find((l: Line) => l.product.id === returnId)
-                    ?.qty || 0) - (value.returned?.[returnId] || 0)
-                }
-                required
-              />
-            </label>
+            <div className="multi-size-box">
+              <div className="multi-purchase-head">
+                <div>
+                  <strong>Select Items to Return ({returnableLines.filter((r) => r.returnable > 0).length} returnable)</strong>
+                  <small>
+                    Tick multiple items or click Select all to return several products together
+                  </small>
+                </div>
+                <div className="multi-purchase-quick">
+                  <button
+                    type="button"
+                    className="btn outline"
+                    onClick={() => {
+                      const next: Record<string, number> = {};
+                      returnableLines.forEach((r) => {
+                        if (r.returnable > 0) next[r.product.id] = r.returnable;
+                      });
+                      setReturnQtyById(next);
+                      setReturnError('');
+                    }}
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    className="btn outline"
+                    onClick={() => {
+                      setReturnQtyById({});
+                      setReturnError('');
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="table-scroll">
+                <table className="data-table size-subtable purchase-size-table">
+                  <thead>
+                    <tr>
+                      <th>Select</th>
+                      <th>Sl No</th>
+                      <th>Product</th>
+                      <th>Size</th>
+                      <th>Billed</th>
+                      <th>Returnable</th>
+                      <th>Return Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {returnableLines.map((r, idx) => {
+                      const q = returnQtyById[r.product.id] ?? 0;
+                      const checked = q > 0 && r.returnable > 0;
+                      return (
+                        <tr
+                          key={r.product.id}
+                          className={checked ? 'selected-group-row' : ''}
+                        >
+                          <td>
+                            <input
+                              type="checkbox"
+                              disabled={r.returnable <= 0}
+                              checked={checked}
+                              aria-label={`Select ${r.product.name} ${r.product.size} for return`}
+                              style={{ width: 16, minHeight: 16, accentColor: 'var(--accent)' }}
+                              onChange={(e) => {
+                                const on = e.target.checked;
+                                setReturnQtyById((prev) => ({
+                                  ...prev,
+                                  [r.product.id]: on ? Math.min(1, r.returnable) : 0,
+                                }));
+                                setReturnError('');
+                              }}
+                            />
+                          </td>
+                          <td className="muted">
+                            <b>{idx + 1}</b>
+                          </td>
+                          <td>
+                            <b>{r.product.name}</b>
+                            <small>
+                              {r.product.sku}
+                              {r.product.color ? ` · ${r.product.color}` : ''}
+                            </small>
+                          </td>
+                          <td>
+                            <span className="size-badge">
+                              {r.product.size || 'Std'}
+                            </span>
+                          </td>
+                          <td>{r.billedQty}</td>
+                          <td>
+                            <span
+                              className={`badge stock-badge ${r.returnable === 0 ? 'neutral' : ''}`}
+                            >
+                              {r.returnable}
+                            </span>
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              min="0"
+                              max={r.returnable}
+                              step="1"
+                              disabled={r.returnable <= 0}
+                              aria-label={`Return quantity for ${r.product.name} ${r.product.size}`}
+                              value={q === 0 ? '' : q}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = Math.min(
+                                  r.returnable,
+                                  Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                );
+                                setReturnQtyById((prev) => ({
+                                  ...prev,
+                                  [r.product.id]: val,
+                                }));
+                                setReturnError('');
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             {select('reason', 'Return reason', [
               'Size issue',
               'Defective item',
@@ -839,10 +1032,30 @@ export function RecordForm({
                   ))}
               </select>
             </label>
-            <div className="info-note">
-              Refund uses the original paid total with proportional discounts
-              and GST. Exchange differences are recorded for manual settlement.
-            </div>
+            {(() => {
+              const selLines = returnableLines.filter(
+                (r) => (returnQtyById[r.product.id] ?? 0) > 0,
+              );
+              const totalRetQty = selLines.reduce(
+                (s, r) => s + (returnQtyById[r.product.id] ?? 0),
+                0,
+              );
+              return (
+                <div className="info-note" style={{ gridColumn: '1 / -1' }}>
+                  Selected Products: <b>{selLines.length}</b> · Total Return
+                  Qty: <b>{totalRetQty} pcs</b>. Refund uses original paid total
+                  with proportional discounts and GST.
+                </div>
+              );
+            })()}
+            {returnError && (
+              <div
+                className="form-inline-error"
+                style={{ gridColumn: '1 / -1' }}
+              >
+                {returnError}
+              </div>
+            )}
           </>
         )}
       </div>

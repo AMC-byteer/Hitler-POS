@@ -39,6 +39,7 @@ import {
   User,
   ScanFace,
   Clock,
+  Phone,
   ShieldCheck,
   AlertTriangle,
 } from 'lucide-react';
@@ -95,6 +96,8 @@ import {
   ProductGroupTables,
   ProductVerifiedView,
   PurchaseEntriesView,
+  CustomersTableView,
+  customerMatchesSale,
   ProfileSection,
   STAFF_HIDDEN_PAGES,
 } from './sections';
@@ -148,6 +151,7 @@ function App() {
   } | null>(null);
   const [cart, setCart] = useState<Line[]>([]);
   const [customer, setCustomer] = useState('Walk-in customer');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [discount, setDiscount] = useState(0);
   const [discountType, setDiscountType] = useState('₹');
   const [payment, setPayment] = useState('UPI');
@@ -623,12 +627,39 @@ function App() {
     notify('Bill held. Resume it from Held bills.');
   }
 
+  const normDigits = (v: string) => String(v || '').replace(/\D/g, '');
+  const isValidMobile = (v: string) => normDigits(v).length >= 10;
+
+  function selectCustomerByName(nextName: string) {
+    setCustomer(nextName);
+    if (nextName === 'Walk-in customer') {
+      setCustomerPhone('');
+    } else {
+      const found = db.customers.find((c) => c.name === nextName);
+      setCustomerPhone(found?.phone || '');
+    }
+  }
+
+  function handleCustomerPhoneChange(nextPhone: string) {
+    setCustomerPhone(nextPhone);
+    const d = normDigits(nextPhone);
+    if (d.length >= 10) {
+      const matched = db.customers.find((c) => normDigits(c.phone || '') === d);
+      if (matched) setCustomer(matched.name);
+      else if (customer !== 'Walk-in customer') setCustomer('Walk-in customer');
+    }
+  }
+
   function checkout() {
     if (!cart.length) return notify('Your bill is empty');
     if (staffDiscountBlocked)
       return notify(
         discountCheck.warning || 'Discount exceeds maximum allowed limit.',
       );
+    if (!customerPhone.trim() && customer !== 'Walk-in customer') {
+      const found = db.customers.find((c) => c.name === customer);
+      if (found?.phone) setCustomerPhone(found.phone);
+    }
     setReceived('');
     setModal('checkout');
   }
@@ -724,6 +755,8 @@ function App() {
       return notify(
         discountCheck.warning || 'Discount exceeds maximum allowed limit.',
       );
+    if (!isValidMobile(customerPhone))
+      return notify('Customer mobile number (min 10 digits) is required for checkout');
     if (payment === 'Cash' && Number(received) < total.total)
       return notify('Enter enough cash to cover the bill');
     if (
@@ -731,8 +764,6 @@ function App() {
       (Number(split) <= 0 || Number(split) >= total.total)
     )
       return notify('Enter a valid cash portion');
-    if (payment === 'Credit' && customer === 'Walk-in customer')
-      return notify('Select a customer for a credit sale');
     if (
       cart.some(
         (l) =>
@@ -745,10 +776,20 @@ function App() {
         'Invoice number already exists. Choose a new number in Settings.',
       );
     checkoutLock.current = true;
+    const cleanPhone = customerPhone.trim();
+    const digits = normDigits(cleanPhone);
+    const existingCustomer =
+      db.customers.find((c) => normDigits(c.phone || '') === digits) ||
+      (customer !== 'Walk-in customer'
+        ? db.customers.find((c) => c.name === customer)
+        : undefined);
+    const saleCustomerName =
+      existingCustomer?.name ||
+      (customer !== 'Walk-in customer' ? customer : cleanPhone);
     const sale: Sale = {
       id: `${db.settings.prefix}-${db.sequence}`,
       date: new Date().toISOString(),
-      customer,
+      customer: saleCustomerName,
       items: cart,
       mrpTotal: total.mrpTotal,
       subtotal: total.subtotal,
@@ -763,27 +804,52 @@ function App() {
         : currentOwner?.name || 'Store Owner',
       staffId: isStaff ? currentStaff?.id : undefined,
     };
-    mutate((s) => ({
-      ...s,
-      sequence: s.sequence + 1,
-      sales: [sale, ...s.sales],
-      products: s.products.map((p) => ({
-        ...p,
-        stock: p.stock - (cart.find((l) => l.product.id === p.id)?.qty || 0),
-      })),
-      movements: [
-        ...cart.map((l) => ({
-          id: crypto.randomUUID(),
-          date: sale.date,
-          product: l.product.name,
-          quantity: -l.qty,
-          reason: sale.id,
+    mutate((s) => {
+      const alreadySaved = s.customers.find(
+        (c) =>
+          normDigits(c.phone || '') === digits || c.name === saleCustomerName,
+      );
+      const nextCustomers = alreadySaved
+        ? s.customers.map((c) =>
+            c.id === alreadySaved.id && !c.phone
+              ? { ...c, phone: cleanPhone }
+              : c,
+          )
+        : [
+            {
+              id: crypto.randomUUID(),
+              name: saleCustomerName,
+              phone: cleanPhone,
+              email: '',
+              address: '',
+            },
+            ...s.customers,
+          ];
+      return {
+        ...s,
+        sequence: s.sequence + 1,
+        customers: nextCustomers,
+        sales: [sale, ...s.sales],
+        products: s.products.map((p) => ({
+          ...p,
+          stock: p.stock - (cart.find((l) => l.product.id === p.id)?.qty || 0),
         })),
-        ...s.movements,
-      ],
-    }));
+        movements: [
+          ...cart.map((l) => ({
+            id: crypto.randomUUID(),
+            date: sale.date,
+            product: l.product.name,
+            quantity: -l.qty,
+            reason: sale.id,
+          })),
+          ...s.movements,
+        ],
+      };
+    });
     setInvoice(sale);
     setCart([]);
+    setCustomer('Walk-in customer');
+    setCustomerPhone('');
     setDiscount(0);
     setModal('success');
     setMobileCart(false);
@@ -1272,11 +1338,13 @@ function App() {
         <select
           aria-label="Customer"
           value={customer}
-          onChange={(e) => setCustomer(e.target.value)}
+          onChange={(e) => selectCustomerByName(e.target.value)}
         >
           <option>Walk-in customer</option>
           {db.customers.map((c) => (
-            <option key={c.id}>{c.name}</option>
+            <option key={c.id} value={c.name}>
+              {c.phone && c.name !== c.phone ? `${c.name} (${c.phone})` : c.name}
+            </option>
           ))}
         </select>
         <button
@@ -1286,6 +1354,31 @@ function App() {
         >
           <Plus size={18} />
         </button>
+      </div>
+      <div
+        className={`customer-phone-box ${customerPhone && !isValidMobile(customerPhone) ? 'invalid' : isValidMobile(customerPhone) ? 'valid' : ''}`}
+      >
+        <Phone size={15} />
+        <input
+          type="tel"
+          inputMode="tel"
+          aria-label="Customer mobile number"
+          placeholder="Mobile number * (compulsory)"
+          maxLength={15}
+          value={customerPhone}
+          onChange={(e) => handleCustomerPhoneChange(e.target.value)}
+        />
+        {isValidMobile(customerPhone) ? (
+          <span className="phone-status good">
+            {db.customers.some(
+              (c) => normDigits(c.phone || '') === normDigits(customerPhone),
+            )
+              ? 'Saved ✓'
+              : 'Auto-save ✓'}
+          </span>
+        ) : (
+          <span className="phone-status req">Required *</span>
+        )}
       </div>
       <div className="cart-items">
         {!cart.length ? (
@@ -2672,182 +2765,145 @@ function App() {
                 </section>
               )}
 
-              {(page === 'Customers' || (page === 'Suppliers' && !isStaff)) && (
+              {page === 'Customers' && (
+                <CustomersTableView
+                  customers={db.customers}
+                  sales={db.sales}
+                  onEditCustomer={(c) => openForm('customer', c)}
+                  onViewHistory={(c) => {
+                    setEdit(c);
+                    setModal('customer-history');
+                  }}
+                  onDeleteCustomer={(c) =>
+                    setConfirmDialog({
+                      title: `Delete ${c.phone || c.name}?`,
+                      message:
+                        'Remove this customer profile from your directory?',
+                      tone: 'danger',
+                      confirmLabel: 'Delete',
+                      onConfirm: () => {
+                        mutate((s) => ({
+                          ...s,
+                          customers: s.customers.filter((x) => x.id !== c.id),
+                        }));
+                        notify(`${c.phone || c.name} deleted`);
+                      },
+                    })
+                  }
+                />
+              )}
+
+              {page === 'Suppliers' && !isStaff && (
                 <>
                   <div className="toolbar card">
                     <div className="search-box">
                       <Search size={18} />
                       <input
-                        placeholder={`Search ${page.toLowerCase()}`}
+                        placeholder="Search suppliers"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                       />
                     </div>
                     <span className="muted">
-                      {
-                        (page === 'Customers' ? db.customers : db.suppliers)
-                          .length
-                      }{' '}
-                      profiles
+                      {db.suppliers.length} profiles
                     </span>
                   </div>
                   <div className="people-grid">
-                    {(page === 'Customers' ? db.customers : db.suppliers)
+                    {db.suppliers
                       .filter((c) =>
                         (c.name + c.phone)
                           .toLowerCase()
                           .includes(search.toLowerCase()),
                       )
-                      .map((c) => {
-                        const history = db.sales.filter(
-                          (s) => s.customer === c.name,
-                        );
-                        return (
-                          <article className="card person-card" key={c.id}>
-                            <div className="person-top">
-                              <div className="avatar large">
-                                {c.name
-                                  .split(' ')
-                                  .map((n: string) => n[0])
-                                  .slice(0, 2)
-                                  .join('')}
-                              </div>
-                              <button
-                                className="icon-btn"
-                                aria-label="Edit profile"
-                                onClick={() =>
-                                  openForm(
-                                    page === 'Customers'
-                                      ? 'customer'
-                                      : 'supplier',
-                                    c,
-                                  )
-                                }
-                              >
-                                <MoreHorizontal size={22} />
-                              </button>
+                      .map((c) => (
+                        <article className="card person-card" key={c.id}>
+                          <div className="person-top">
+                            <div className="avatar large">
+                              {c.name
+                                .split(' ')
+                                .map((n: string) => n[0])
+                                .slice(0, 2)
+                                .join('')}
                             </div>
-                            <h3>{c.name}</h3>
-                            <p>{c.company || c.email}</p>
-                            <p>{c.phone}</p>
-                            <small>{c.address}</small>
-                            {page === 'Customers' ? (
-                              <div className="person-stats">
-                                <div>
-                                  <small>Total spent</small>
-                                  <b>
-                                    {money(
-                                      history.reduce((a, s) => a + s.total, 0),
-                                    )}
-                                  </b>
-                                </div>
-                                <div>
-                                  <small>Visits / points</small>
-                                  <b>
-                                    {history.length} /{' '}
-                                    {Math.floor(
-                                      history.reduce(
-                                        (a, s) => a + s.total,
-                                        0,
-                                      ) / 100,
-                                    )}
-                                  </b>
-                                </div>
-                                <div>
-                                  <small>Outstanding</small>
-                                  <b>
-                                    {money(
-                                      history
-                                        .filter((s) => s.payment === 'Credit')
-                                        .reduce((a, s) => a + s.total, 0),
-                                    )}
-                                  </b>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="person-stats">
-                                <div>
-                                  <small>Purchases</small>
-                                  <b>
-                                    {
-                                      db.purchases.filter(
-                                        (p) => p.supplier === c.name,
-                                      ).length
-                                    }
-                                  </b>
-                                </div>
-                                <div>
-                                  <small>Outstanding</small>
-                                  <b>
-                                    {money(
-                                      db.purchases
-                                        .filter(
-                                          (p) =>
-                                            p.supplier === c.name && p.unpaid,
-                                        )
-                                        .reduce((a, p) => a + p.total, 0),
-                                    )}
-                                  </b>
-                                </div>
-                              </div>
-                            )}
-                            <div className="manage-actions">
-                              <Button
-                                variant="outline"
-                                onClick={() =>
-                                  openForm(
-                                    page === 'Customers'
-                                      ? 'customer'
-                                      : 'supplier',
-                                    c,
-                                  )
+                            <button
+                              className="icon-btn"
+                              aria-label="Edit profile"
+                              onClick={() => openForm('supplier', c)}
+                            >
+                              <MoreHorizontal size={22} />
+                            </button>
+                          </div>
+                          <h3>{c.name}</h3>
+                          <p>{c.company}</p>
+                          <p>{c.phone}</p>
+                          <small>{c.address}</small>
+                          <div className="person-stats">
+                            <div>
+                              <small>Purchases</small>
+                              <b>
+                                {
+                                  db.purchases.filter(
+                                    (p) => p.supplier === c.name,
+                                  ).length
                                 }
-                              >
-                                Edit profile
-                              </Button>
-                              <Button
-                                variant="outline"
-                                onClick={() => {
-                                  setEdit(c);
-                                  setModal(
-                                    page === 'Customers'
-                                      ? 'customer-history'
-                                      : 'supplier-history',
-                                  );
-                                }}
-                              >
-                                History
-                              </Button>
-                              <button
-                                className="icon-btn"
-                                aria-label="Delete profile"
-                                onClick={() =>
-                                  setConfirmDialog({
-                                    title: `Delete ${c.name}?`,
-                                    message: `Remove this ${page === 'Customers' ? 'customer' : 'supplier'} profile from your directory?`,
-                                    tone: 'danger',
-                                    confirmLabel: 'Delete',
-                                    onConfirm: () => {
-                                      mutate((s) => ({
-                                        ...s,
-                                        [page === 'Customers'
-                                          ? 'customers'
-                                          : 'suppliers']: (page === 'Customers'
-                                          ? s.customers
-                                          : s.suppliers
-                                        ).filter((x) => x.id !== c.id),
-                                      }));
-                                      notify(`${c.name} deleted`);
-                                    },
-                                  })
-                                }
-                              >
-                                <Trash2 size={17} />
-                              </button>
+                              </b>
                             </div>
-                          </article>
-                        );
-                      })}
+                            <div>
+                              <small>Outstanding</small>
+                              <b>
+                                {money(
+                                  db.purchases
+                                    .filter(
+                                      (p) => p.supplier === c.name && p.unpaid,
+                                    )
+                                    .reduce((a, p) => a + (p.total || 0), 0),
+                                )}
+                              </b>
+                            </div>
+                          </div>
+                          <div className="manage-actions">
+                            <Button
+                              variant="outline"
+                              onClick={() => openForm('supplier', c)}
+                            >
+                              Edit profile
+                            </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => {
+                                setEdit(c);
+                                setModal('supplier-history');
+                              }}
+                            >
+                              History
+                            </Button>
+                            <button
+                              className="icon-btn"
+                              aria-label="Delete profile"
+                              onClick={() =>
+                                setConfirmDialog({
+                                  title: `Delete ${c.name}?`,
+                                  message:
+                                    'Remove this supplier profile from your directory?',
+                                  tone: 'danger',
+                                  confirmLabel: 'Delete',
+                                  onConfirm: () => {
+                                    mutate((s) => ({
+                                      ...s,
+                                      suppliers: s.suppliers.filter(
+                                        (x) => x.id !== c.id,
+                                      ),
+                                    }));
+                                    notify(`${c.name} deleted`);
+                                  },
+                                })
+                              }
+                            >
+                              <Trash2 size={17} />
+                            </button>
+                          </div>
+                        </article>
+                      ))}
                   </div>
                 </>
               )}
@@ -3696,8 +3752,43 @@ function App() {
                 <small>TOTAL PAYABLE</small>
                 <strong>{money(total.total)}</strong>
                 <p>
-                  {count} pieces · {customer}
+                  {count} pieces ·{' '}
+                  {customerPhone.trim() || customer}
                 </p>
+              </div>
+              <div className="checkout-phone-card">
+                <label>
+                  Customer mobile number * (only required field)
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    autoFocus={!isValidMobile(customerPhone)}
+                    className={
+                      !isValidMobile(customerPhone)
+                        ? 'input-limit-error'
+                        : undefined
+                    }
+                    placeholder="Enter 10-digit mobile number"
+                    maxLength={15}
+                    value={customerPhone}
+                    onChange={(e) => handleCustomerPhoneChange(e.target.value)}
+                  />
+                </label>
+                {!isValidMobile(customerPhone) ? (
+                  <small className="amber">
+                    Enter 10-digit mobile number to complete sale (auto-saves to Customers)
+                  </small>
+                ) : (
+                  <small className="green">
+                    {db.customers.some(
+                      (c) =>
+                        normDigits(c.phone || '') === normDigits(customerPhone),
+                    )
+                      ? `Linked to customer: ${customer}`
+                      : 'New customer mobile — will save automatically in Customers table'}
+                  </small>
+                )}
               </div>
               <div className="payment-options">
                 {['Cash', 'UPI', 'Card', 'Split', 'Credit'].map((p) => (
@@ -3719,7 +3810,7 @@ function App() {
                     <input
                       type="number"
                       inputMode="decimal"
-                      autoFocus
+                      autoFocus={isValidMobile(customerPhone)}
                       value={received}
                       onChange={(e) => setReceived(e.target.value)}
                     />
@@ -3776,11 +3867,13 @@ function App() {
                   Customer
                   <select
                     value={customer}
-                    onChange={(e) => setCustomer(e.target.value)}
+                    onChange={(e) => selectCustomerByName(e.target.value)}
                   >
                     <option>Walk-in customer</option>
                     {db.customers.map((c) => (
-                      <option key={c.id}>{c.name}</option>
+                      <option key={c.id} value={c.name}>
+                        {c.phone && c.name !== c.phone ? `${c.name} (${c.phone})` : c.name}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -4080,7 +4173,7 @@ function App() {
                           l.product,
                       })),
                     );
-                    setCustomer(h.customer);
+                    selectCustomerByName(h.customer);
                     mutate((s) => ({
                       ...s,
                       held: s.held.filter((x) => x.id !== h.id),
@@ -4197,10 +4290,10 @@ function App() {
 
       {modal === 'customer-history' && (
         <Modal
-          title={`${edit.name} · Purchase history`}
+          title={`${edit.phone ? `${edit.phone}${edit.name && edit.name !== edit.phone ? ` · ${edit.name}` : ''}` : edit.name} · Purchase history`}
           onClose={() => setModal('')}
         >
-          {saleTable(db.sales.filter((s) => s.customer === edit.name))}
+          {saleTable(db.sales.filter((s) => customerMatchesSale(edit, s.customer)))}
         </Modal>
       )}
 
@@ -4252,7 +4345,7 @@ function App() {
                     : `${edit ? 'Edit' : 'Add'} ${modal}`
           }
           onClose={() => setModal('')}
-          wide={modal === 'product' || modal === 'purchase'}
+          wide={modal === 'product' || modal === 'purchase' || modal === 'return'}
         >
           <Suspense fallback={<div className="empty">Loading form…</div>}>
             <RecordForm
@@ -4324,6 +4417,10 @@ function App() {
                       ? s[key].map((c: any) => (c.id === edit.id ? data : c))
                       : [data, ...s[key]],
                   }));
+                  if (modal === 'customer' && !edit) {
+                    setCustomer(data.name);
+                    setCustomerPhone(data.phone || '');
+                  }
                 } else if (modal === 'stock') {
                   const delta =
                     data.reason === 'Damaged stock'
@@ -4456,65 +4553,117 @@ function App() {
                     ],
                   }));
                 } else if (modal === 'return') {
-                  const sale = db.sales.find((s) => s.id === edit.id)!,
-                    l = sale.items.find((l) => l.product.id === data.product)!,
-                    already = sale.returned?.[data.product] || 0;
-                  if (data.qty > l.qty - already)
-                    return notify(
-                      'Return quantity exceeds remaining sold quantity',
-                    );
-                  const weight =
-                      ((l.product.price - l.discount) * l.qty) /
-                      Math.max(
-                        1,
-                        sale.items.reduce(
-                          (a, l) => a + (l.product.price - l.discount) * l.qty,
-                          0,
-                        ),
-                      ),
-                    refund =
-                      Math.round(
-                        ((sale.total * weight) / l.qty) * data.qty * 100,
-                      ) / 100,
-                    replacement = db.products.find(
-                      (p) => p.id === data.exchange,
-                    );
+                  const sale = db.sales.find((s) => s.id === edit.id)!;
+                  const reqItems: { productId: string; qty: number }[] =
+                    data.__multiReturn && Array.isArray(data.items)
+                      ? data.items
+                      : [{ productId: data.product, qty: Number(data.qty) || 0 }];
+
+                  if (!reqItems.length)
+                    return notify('Select at least one product to return');
+
+                  const totalPaidAfterLine = Math.max(
+                    1,
+                    sale.items.reduce(
+                      (a, x) => a + (x.product.price - x.discount) * x.qty,
+                      0,
+                    ),
+                  );
+                  const saleAmt = saleAmounts(sale);
+                  const nowIso = new Date().toISOString();
+
+                  const replacement = db.products.find(
+                    (p) => p.id === data.exchange,
+                  );
                   if (replacement && !replacement.stock)
                     return notify('Exchange product is out of stock');
-                  const saleAmt = saleAmounts(sale);
-                  const retMrp =
-                    Math.max(l.product.mrp || l.product.price, l.product.price) *
-                    data.qty;
-                  const retSalePrice =
-                    Math.round(
-                      ((saleAmt.afterDiscount * weight) / l.qty) *
-                        data.qty *
-                        100,
-                    ) / 100;
-                  const entry = {
-                    id: crypto.randomUUID(),
-                    invoice: sale.id,
-                    date: new Date().toISOString(),
-                    productId: l.product.id,
-                    product: l.product.name,
-                    sku: l.product.sku,
-                    qty: data.qty,
-                    reason: data.reason,
-                    refund,
-                    mrp: retMrp,
-                    discount: Math.max(0, Math.round((retMrp - retSalePrice) * 100) / 100),
-                    salePrice: retSalePrice,
-                    sellable: data.sellable,
-                    method: data.method,
-                    exchange: replacement?.name,
-                    difference: replacement
-                      ? totals(
-                          [{ product: replacement, qty: 1, discount: 0 }],
-                          0,
-                          db.settings.inclusive,
-                        ).total - refund
-                      : 0,
+
+                  const returnEntries: any[] = [];
+                  const stockDeltaById = new Map<string, number>();
+                  const returnedPatch: Record<string, number> = {
+                    ...(sale.returned ?? {}),
                   };
+                  const retMovements: any[] = [];
+
+                  for (const req of reqItems) {
+                    const matchingLines = sale.items.filter(
+                      (x) => x.product.id === req.productId,
+                    );
+                    if (!matchingLines.length) continue;
+                    const primaryLine = matchingLines[0];
+                    const billedQty = matchingLines.reduce((s, x) => s + x.qty, 0);
+                    const already = returnedPatch[req.productId] || 0;
+                    if (req.qty <= 0 || req.qty > billedQty - already) {
+                      return notify(
+                        `Return quantity for ${primaryLine.product.name} exceeds remaining sold quantity`,
+                      );
+                    }
+                    const lineAfterSum = matchingLines.reduce(
+                      (s, x) => s + (x.product.price - x.discount) * x.qty,
+                      0,
+                    );
+                    const weight = lineAfterSum / totalPaidAfterLine;
+                    const refund =
+                      Math.round(
+                        ((sale.total * weight) / billedQty) * req.qty * 100,
+                      ) / 100;
+                    const retMrp =
+                      Math.max(
+                        primaryLine.product.mrp || primaryLine.product.price,
+                        primaryLine.product.price,
+                      ) * req.qty;
+                    const retSalePrice =
+                      Math.round(
+                        ((saleAmt.afterDiscount * weight) / billedQty) *
+                          req.qty *
+                          100,
+                      ) / 100;
+
+                    returnEntries.push({
+                      id: crypto.randomUUID(),
+                      invoice: sale.id,
+                      date: nowIso,
+                      productId: primaryLine.product.id,
+                      product: primaryLine.product.name,
+                      sku: primaryLine.product.sku,
+                      qty: req.qty,
+                      reason: data.reason,
+                      refund,
+                      mrp: retMrp,
+                      discount: Math.max(
+                        0,
+                        Math.round((retMrp - retSalePrice) * 100) / 100,
+                      ),
+                      salePrice: retSalePrice,
+                      sellable: data.sellable,
+                      method: data.method,
+                      exchange: replacement?.name,
+                      difference: 0,
+                    });
+
+                    returnedPatch[req.productId] = already + req.qty;
+                    if (data.sellable) {
+                      stockDeltaById.set(
+                        req.productId,
+                        (stockDeltaById.get(req.productId) ?? 0) + req.qty,
+                      );
+                    }
+                    retMovements.push({
+                      id: crypto.randomUUID(),
+                      date: nowIso,
+                      product: primaryLine.product.name,
+                      quantity: data.sellable ? req.qty : 0,
+                      reason: 'Return ' + sale.id,
+                    });
+                  }
+
+                  if (!returnEntries.length)
+                    return notify('No valid return items selected');
+
+                  const totalRefund = returnEntries.reduce(
+                    (s, e) => s + e.refund,
+                    0,
+                  );
                   const repTotals = replacement
                     ? totals(
                         [{ product: replacement, qty: 1, discount: 0 }],
@@ -4522,16 +4671,33 @@ function App() {
                         db.settings.inclusive,
                       )
                     : null;
+                  const exchangeDiff =
+                    replacement && repTotals ? repTotals.total - totalRefund : 0;
+                  if (replacement) {
+                    returnEntries[0].difference = exchangeDiff;
+                    stockDeltaById.set(
+                      replacement.id,
+                      (stockDeltaById.get(replacement.id) ?? 0) - 1,
+                    );
+                    retMovements.push({
+                      id: crypto.randomUUID(),
+                      date: nowIso,
+                      product: replacement.name,
+                      quantity: -1,
+                      reason: 'Exchange ' + sale.id,
+                    });
+                  }
+
                   mutate((s) => ({
                     ...s,
-                    returns: [entry, ...s.returns],
+                    returns: [...returnEntries, ...s.returns],
                     sequence: replacement ? s.sequence + 1 : s.sequence,
                     sales: [
                       ...(replacement && repTotals
                         ? [
                             {
                               id: s.settings.prefix + '-' + s.sequence,
-                              date: entry.date,
+                              date: nowIso,
                               customer: sale.customer,
                               items: [
                                 { product: replacement, qty: 1, discount: 0 },
@@ -4552,51 +4718,24 @@ function App() {
                         : []),
                       ...s.sales.map((x) =>
                         x.id === sale.id
-                          ? {
-                              ...x,
-                              returned: {
-                                ...x.returned,
-                                [data.product]: already + data.qty,
-                              },
-                            }
+                          ? { ...x, returned: returnedPatch }
                           : x,
                       ),
                     ],
-                    products: s.products.map((p) => ({
-                      ...p,
-                      stock:
-                        p.stock +
-                        (data.sellable && p.id === data.product
-                          ? data.qty
-                          : 0) -
-                        (replacement?.id === p.id ? 1 : 0),
-                    })),
-                    movements: [
-                      {
-                        id: crypto.randomUUID(),
-                        date: entry.date,
-                        product: l.product.name,
-                        quantity: data.sellable ? data.qty : 0,
-                        reason: 'Return ' + sale.id,
-                      },
-                      ...(replacement
-                        ? [
-                            {
-                              id: crypto.randomUUID(),
-                              date: entry.date,
-                              product: replacement.name,
-                              quantity: -1,
-                              reason: 'Exchange ' + sale.id,
-                            },
-                          ]
-                        : []),
-                      ...s.movements,
-                    ],
+                    products: s.products.map((p) => {
+                      const delta = stockDeltaById.get(p.id);
+                      return delta ? { ...p, stock: p.stock + delta } : p;
+                    }),
+                    movements: [...retMovements, ...s.movements],
                   }));
+                  const totalReturnedQty = returnEntries.reduce(
+                    (sum, e) => sum + e.qty,
+                    0,
+                  );
                   notify(
                     replacement
-                      ? `Exchange recorded. Difference due: ${money(entry.difference)}`
-                      : `Return recorded. Refund: ${money(refund)}`,
+                      ? `Exchange recorded (${returnEntries.length} items). Difference due: ${money(exchangeDiff)}`
+                      : `Return recorded for ${returnEntries.length} ${returnEntries.length === 1 ? 'item' : 'items'} (${totalReturnedQty} pcs) · Refund: ${money(totalRefund)}`,
                   );
                 }
                 setModal('');

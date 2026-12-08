@@ -5465,6 +5465,381 @@ export function ProductVerifiedView({
   );
 }
 
+function normDigits(v: string): string {
+  return String(v || '').replace(/\D/g, '');
+}
+
+export function customerMatchesSale(
+  cust: { name: string; phone?: string },
+  saleCustomer: string,
+): boolean {
+  if (!saleCustomer) return false;
+  if (saleCustomer === cust.name) return true;
+  const cd = normDigits(cust.phone || '');
+  const sd = normDigits(saleCustomer);
+  return Boolean(cd && sd && cd === sd);
+}
+
+export function CustomersTableView({
+  customers,
+  sales,
+  onEditCustomer,
+  onViewHistory,
+  onDeleteCustomer,
+}: {
+  customers: State['customers'];
+  sales: Sale[];
+  onEditCustomer: (c: State['customers'][number]) => void;
+  onViewHistory: (c: State['customers'][number]) => void;
+  onDeleteCustomer: (c: State['customers'][number]) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [segment, setSegment] = useState<'All' | 'Repeat' | 'Credit'>('All');
+
+  const rows = customers
+    .map((c) => {
+      const history = sales.filter((s) => customerMatchesSale(c, s.customer));
+      const totalSpent = history.reduce((sum, s) => sum + (s.total || 0), 0);
+      const creditDue = history
+        .filter((s) => s.payment === 'Credit')
+        .reduce((sum, s) => sum + (s.total || 0), 0);
+      const lastSaleDate = history
+        .map((s) => s.date)
+        .sort()
+        .slice(-1)[0];
+      return {
+        customer: c,
+        visits: history.length,
+        totalSpent,
+        creditDue,
+        lastSaleDate,
+      };
+    })
+    .filter((r) => {
+      if (segment === 'Repeat' && r.visits < 2) return false;
+      if (segment === 'Credit' && r.creditDue <= 0) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return `${r.customer.phone} ${r.customer.name} ${r.customer.email ?? ''} ${r.customer.address ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+
+  const totalVisits = rows.reduce((s, r) => s + r.visits, 0);
+  const totalSpentSum = rows.reduce((s, r) => s + r.totalSpent, 0);
+  const totalCreditSum = rows.reduce((s, r) => s + r.creditDue, 0);
+  const repeatCount = rows.filter((r) => r.visits >= 2).length;
+
+  return (
+    <div className="purchase-entries-stack">
+      <div className="card toolbar">
+        <div className="search-box">
+          <Search size={16} />
+          <input
+            aria-label="Search customers by mobile number or name"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search mobile number, customer name, or address"
+          />
+        </div>
+        <select
+          value={segment}
+          onChange={(e) =>
+            setSegment(e.target.value as 'All' | 'Repeat' | 'Credit')
+          }
+          aria-label="Filter customers"
+        >
+          <option value="All">All customers ({customers.length})</option>
+          <option value="Repeat">Repeat buyers</option>
+          <option value="Credit">With credit balance</option>
+        </select>
+        <Button
+          variant="outline"
+          disabled={!rows.length}
+          onClick={() =>
+            csv(
+              rows.map((r, idx) => ({
+                slNo: idx + 1,
+                mobileNumber: r.customer.phone || '',
+                name:
+                  r.customer.name && r.customer.name !== r.customer.phone
+                    ? r.customer.name
+                    : '',
+                visits: r.visits,
+                totalSpent: r.totalSpent,
+                creditBalance: r.creditDue,
+                email: r.customer.email || '',
+                address: r.customer.address || '',
+                lastPurchase: r.lastSaleDate
+                  ? purchaseDateKey(r.lastSaleDate)
+                  : '',
+              })),
+              'customers-directory.csv',
+            )
+          }
+        >
+          <Download size={15} /> Export CSV
+        </Button>
+      </div>
+
+      <section className="kpi-grid">
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Total customers</span>
+            <span className="kpi-icon">
+              <Users size={16} />
+            </span>
+          </div>
+          <strong>{rows.length}</strong>
+          <div className="kpi-foot">
+            <span>{repeatCount} repeat buyers</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Total bills / visits</span>
+            <span className="kpi-icon blue">
+              <ShoppingBag size={16} />
+            </span>
+          </div>
+          <strong>{totalVisits}</strong>
+          <div className="kpi-foot">
+            <span>Linked to customer mobile</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Total customer sales</span>
+            <span className="kpi-icon">
+              <Receipt size={16} />
+            </span>
+          </div>
+          <strong>{money(totalSpentSum)}</strong>
+          <div className="kpi-foot">
+            <span>Cumulative spend</span>
+          </div>
+        </div>
+        <div className="card kpi">
+          <div className="kpi-top">
+            <span>Credit outstanding</span>
+            <span className="kpi-icon amber">
+              <Clock size={16} />
+            </span>
+          </div>
+          <strong className={totalCreditSum > 0 ? 'amber' : ''}>
+            {money(totalCreditSum)}
+          </strong>
+          <div className="kpi-foot">
+            <span>Credit sales balance</span>
+          </div>
+        </div>
+      </section>
+
+      <div className="card transactions-card">
+        <div className="section-head">
+          <div>
+            <h3>Customers Table</h3>
+            <p>
+              Saved automatically from billing checkout mobile numbers ({rows.length}{' '}
+              {rows.length === 1 ? 'customer' : 'customers'})
+            </p>
+          </div>
+        </div>
+
+        <div className="table-wrap desktop-table-only">
+          <table>
+            <thead>
+              <tr>
+                <th>Sl No</th>
+                <th>Mobile Number</th>
+                <th>Customer Name</th>
+                <th>Visits</th>
+                <th>Total Spent</th>
+                <th>Credit Balance</th>
+                <th>Last Purchase</th>
+                <th>Email / Address</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, idx) => {
+                const c = r.customer;
+                const displayName =
+                  c.name && c.name !== c.phone ? c.name : 'Walk-in customer';
+                return (
+                  <tr key={c.id}>
+                    <td className="muted">
+                      <b>{idx + 1}</b>
+                    </td>
+                    <td>
+                      <span className="size-badge">
+                        {c.phone || 'No mobile'}
+                      </span>
+                    </td>
+                    <td>
+                      <b>{displayName}</b>
+                    </td>
+                    <td>
+                      <span className="badge stock-badge">{r.visits}</span>
+                    </td>
+                    <td>
+                      <b>{money(r.totalSpent)}</b>
+                    </td>
+                    <td>
+                      {r.creditDue > 0 ? (
+                        <span className="badge amber">
+                          {money(r.creditDue)}
+                        </span>
+                      ) : (
+                        money(0)
+                      )}
+                    </td>
+                    <td>
+                      {r.lastSaleDate
+                        ? formatPurchaseDateLabel(purchaseDateKey(r.lastSaleDate))
+                        : '—'}
+                    </td>
+                    <td>
+                      {c.email || c.address ? (
+                        <>
+                          {c.email && <span>{c.email}</span>}
+                          {c.address && <small>{c.address}</small>}
+                        </>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="size-row-actions">
+                        <Button
+                          variant="outline"
+                          onClick={() => onViewHistory(c)}
+                        >
+                          History
+                        </Button>
+                        <Button
+                          variant="outline"
+                          onClick={() => onEditCustomer(c)}
+                        >
+                          Edit
+                        </Button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete customer ${c.phone || c.name}`}
+                          onClick={() => onDeleteCustomer(c)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            {rows.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>
+                    <b>All total ({rows.length} customers)</b>
+                  </td>
+                  <td>
+                    <b>{totalVisits}</b>
+                  </td>
+                  <td>
+                    <b>{money(totalSpentSum)}</b>
+                  </td>
+                  <td className={totalCreditSum > 0 ? 'amber' : ''}>
+                    <b>{money(totalCreditSum)}</b>
+                  </td>
+                  <td colSpan={3} />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+
+        <div className="mobile-cards-only">
+          {rows.map((r, idx) => {
+            const c = r.customer;
+            const displayName =
+              c.name && c.name !== c.phone ? c.name : 'Walk-in customer';
+            return (
+              <div key={c.id} className="mobile-record-card">
+                <div className="mobile-record-top">
+                  <div className="mobile-record-title">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <b>#{idx + 1}</b>
+                      <span className="size-badge">
+                        {c.phone || 'No mobile'}
+                      </span>
+                    </div>
+                    <span>
+                      {displayName}
+                      {c.address ? ` · ${c.address}` : ''}
+                    </span>
+                  </div>
+                  <div className="mobile-record-right">
+                    <b>{money(r.totalSpent)}</b>
+                    <span className="badge stock-badge">{r.visits} visits</span>
+                  </div>
+                </div>
+                <div className="mobile-record-sub">
+                  <span>Credit: {money(r.creditDue)}</span>
+                  <span>
+                    Last:{' '}
+                    {r.lastSaleDate
+                      ? formatPurchaseDateLabel(purchaseDateKey(r.lastSaleDate))
+                      : '—'}
+                  </span>
+                </div>
+                <div className="size-row-actions" style={{ marginTop: 8 }}>
+                  <Button variant="outline" onClick={() => onViewHistory(c)}>
+                    History
+                  </Button>
+                  <Button variant="outline" onClick={() => onEditCustomer(c)}>
+                    Edit
+                  </Button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Delete customer ${c.phone || c.name}`}
+                    onClick={() => onDeleteCustomer(c)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {!rows.length && (
+          <div className="empty">
+            <Users size={36} />
+            <h3>
+              {customers.length
+                ? 'No matching customers'
+                : 'No customers saved yet'}
+            </h3>
+            <p>
+              Customer mobile numbers entered during New Billing &amp; Checkout
+              save here automatically.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const STAFF_HIDDEN_PAGES = new Set([
   'Products',
   'Inventory',

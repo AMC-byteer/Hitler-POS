@@ -2959,48 +2959,186 @@ function App() {
                     <RotateCcw size={32} />
                     <h2>A thoughtful second chance.</h2>
                     <p>
-                      Find the original invoice to return or exchange eligible
-                      pieces.
+                      Find the original invoice by search or date to return or
+                      exchange eligible pieces.
                     </p>
-                    <div className="search-box">
-                      <Search size={18} />
-                      <input
-                        placeholder="Invoice number or customer name"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                      />
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        width: '100%',
+                        marginTop: 12,
+                      }}
+                    >
+                      <div className="search-box" style={{ marginTop: 0, flex: '1 1 260px' }}>
+                        <Search size={18} />
+                        <input
+                          placeholder="Invoice number, customer name, or mobile"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                        />
+                      </div>
+                      {dateFilter}
                     </div>
                   </section>
                   <section className="card section-space">
                     {saleTable(
                       db.sales
-                        .filter((s) =>
-                          (s.id + s.customer)
-                            .toLowerCase()
-                            .includes(search.toLowerCase()),
+                        .filter(
+                          (s) =>
+                            dateMatches(s.date) &&
+                            (s.id + s.customer)
+                              .toLowerCase()
+                              .includes(search.toLowerCase()),
                         )
-                        .slice(0, 10),
+                        .slice(0, 50),
                     )}
                   </section>
-                  <section className="card section-space">
+                  <section className="card transactions-card section-space">
                     <div className="section-head">
-                      <h3>Recorded returns</h3>
+                      <div>
+                        <h3>Recorded returns</h3>
+                        <p>
+                          Returns &amp; exchanges for selected date range (
+                          {
+                            db.returns.filter(
+                              (r) =>
+                                dateMatches(r.date) &&
+                                `${r.invoice} ${r.product} ${r.reason ?? ''}`
+                                  .toLowerCase()
+                                  .includes(search.toLowerCase()),
+                            ).length
+                          }{' '}
+                          entries)
+                        </p>
+                      </div>
                     </div>
-                    <div className="record-list">
-                      {db.returns.map((r) => (
-                        <div key={r.id}>
-                          <b>{r.invoice}</b>
-                          <span>
-                            {r.product} × {r.qty}
-                          </span>
-                          <span>{r.reason}</span>
-                          <b>{money(r.refund)}</b>
-                        </div>
-                      ))}
-                      {!db.returns.length && (
-                        <p className="empty">No returns recorded.</p>
-                      )}
-                    </div>
+                    {(() => {
+                      const shownReturns = db.returns.filter(
+                        (r) =>
+                          dateMatches(r.date) &&
+                          `${r.invoice} ${r.product} ${r.reason ?? ''}`
+                            .toLowerCase()
+                            .includes(search.toLowerCase()),
+                      );
+                      return (
+                        <>
+                          <div className="table-wrap desktop-table-only">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Sl No</th>
+                                  <th>Invoice</th>
+                                  <th>Date &amp; time</th>
+                                  <th>Product</th>
+                                  <th>Qty</th>
+                                  <th>Reason</th>
+                                  <th>Method</th>
+                                  <th>Refund</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {shownReturns.map((r, idx) => (
+                                  <tr key={r.id}>
+                                    <td className="muted">
+                                      <b>{idx + 1}</b>
+                                    </td>
+                                    <td>
+                                      <b>{r.invoice}</b>
+                                    </td>
+                                    <td>
+                                      {new Date(r.date).toLocaleDateString('en-IN', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                      })}
+                                      <small>
+                                        {new Date(r.date).toLocaleTimeString('en-IN', {
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                        })}
+                                      </small>
+                                    </td>
+                                    <td>
+                                      <b>{r.product}</b>
+                                      {r.exchange && (
+                                        <small className="green">
+                                          Exchanged for {r.exchange}
+                                        </small>
+                                      )}
+                                    </td>
+                                    <td>
+                                      <span className="badge stock-badge">
+                                        {r.qty}
+                                      </span>
+                                    </td>
+                                    <td>{r.reason}</td>
+                                    <td>
+                                      <span className="payment-tag">
+                                        {r.method || 'Cash'}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <b>{money(r.refund)}</b>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              {shownReturns.length > 0 && (
+                                <tfoot>
+                                  <tr>
+                                    <td colSpan={4}>
+                                      <b>All total ({shownReturns.length} returns)</b>
+                                    </td>
+                                    <td>
+                                      <b>
+                                        {shownReturns.reduce((s, r) => s + r.qty, 0)}
+                                      </b>
+                                    </td>
+                                    <td colSpan={2} />
+                                    <td>
+                                      <b>
+                                        {money(
+                                          shownReturns.reduce(
+                                            (s, r) => s + (r.refund || 0),
+                                            0,
+                                          ),
+                                        )}
+                                      </b>
+                                    </td>
+                                  </tr>
+                                </tfoot>
+                              )}
+                            </table>
+                          </div>
+                          <div className="mobile-cards-only" style={{ padding: '12px 15px' }}>
+                            {shownReturns.map((r, idx) => (
+                              <div key={r.id} className="mobile-record-card">
+                                <div className="mobile-record-top">
+                                  <div className="mobile-record-title">
+                                    <b>
+                                      #{idx + 1} · {r.invoice}
+                                    </b>
+                                    <span>
+                                      {r.product} × {r.qty}
+                                    </span>
+                                  </div>
+                                  <div className="mobile-record-right">
+                                    <b>{money(r.refund)}</b>
+                                    <span className="badge">{r.reason}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {!shownReturns.length && (
+                            <p className="empty">No returns recorded in this date range.</p>
+                          )}
+                        </>
+                      );
+                    })()}
                   </section>
                 </>
               )}

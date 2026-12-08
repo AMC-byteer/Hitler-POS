@@ -1570,7 +1570,7 @@ function App() {
     : [
         ['Dashboard', LayoutDashboard, 'Home'],
         ['New Billing', ScanLine, 'Billing'],
-        ['Inventory', Boxes, 'Inventory'],
+        ['Inventory', Boxes, 'Stock'],
         ['Reports', ChartNoAxesCombined, 'Reports'],
         ['More', Grid2X2, 'More'],
       ];
@@ -1630,7 +1630,7 @@ function App() {
                 onClick={() => setPage(n)}
               >
                 <Icon size={19} />
-                <span>{n}</span>
+                <span>{n === 'Inventory' ? 'Stock' : n}</span>
                 {n === 'New Billing' && <kbd>F2</kbd>}
                 {n === 'Inventory' && <i>{low.length}</i>}
               </button>

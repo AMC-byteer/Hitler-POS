@@ -60,6 +60,12 @@ import {
 import QRCode from 'qrcode';
 import { purchaseLabelQuantities, labelCopyCount, expandLabelCopies } from './lib/purchase-labels';
 import {
+  cleanCatalogLabel,
+  dedupeCategories,
+  findDuplicateProductName,
+  normalizeCatalogLabel,
+} from './lib/catalog-validation';
+import {
   load,
   seed,
   money,
@@ -107,6 +113,9 @@ import {
   loadStoreFromSupabase,
   syncSnapshotToSupabase,
   testSupabaseConnection,
+  fetchStoreStaffPublic,
+  pushStaffEnrollmentPublic,
+  pushStaffAttendancePublic,
 } from './lib/supabase';
 import { isCameraFaceCredential } from './lib/face-auth';
 import './style.css';
@@ -303,12 +312,10 @@ function App() {
         ...prev,
         ...remote,
         products: remote.products?.length ? remote.products : prev.products,
-        categories: [
-          ...new Set([
-            ...(prev.categories ?? []),
-            ...(remote.categories ?? []),
-          ]),
-        ],
+        categories: dedupeCategories([
+          ...(prev.categories ?? []),
+          ...(remote.categories ?? []),
+        ]),
         staff: remote.staff?.length ? remote.staff : prev.staff,
         attendance: remote.attendance?.length
           ? remote.attendance
@@ -393,6 +400,48 @@ function App() {
     }, 900);
     return () => clearTimeout(timer);
   }, [db, logged, sbToken, activeOwnerId, cloudStatus]);
+
+  // Load & reconcile staff directory + Face IDs when no Owner token is active (Staff mobile device)
+  useEffect(() => {
+    if (!isSupabaseConfigured() || sbToken) return;
+    let active = true;
+    fetchStoreStaffPublic(activeOwnerId).then((res) => {
+      if (!active || !res) return;
+      if (res.ownerId && res.ownerId !== activeOwnerId) {
+        setActiveOwnerId(res.ownerId);
+      }
+      const remoteByCode = new Map(
+        res.staff.map((st) => [st.code.toUpperCase(), st]),
+      );
+      setDb((prev) => {
+        const mergedStaff = [...res.staff];
+        for (const localSt of prev.staff) {
+          if (!remoteByCode.has(localSt.code.toUpperCase())) {
+            mergedStaff.push(localSt);
+            if (isCameraFaceCredential(localSt.credentialId)) {
+              const latestOpen = prev.attendance.find(
+                (a) => a.staffId === localSt.id && !a.checkOut,
+              );
+              void pushStaffEnrollmentPublic(res.ownerId, localSt, latestOpen);
+            }
+          }
+        }
+        const remoteAttIds = new Set(res.attendance.map((a) => a.id));
+        const mergedAtt = [
+          ...res.attendance,
+          ...prev.attendance.filter((a) => !remoteAttIds.has(a.id)),
+        ];
+        return {
+          ...prev,
+          staff: mergedStaff,
+          attendance: mergedAtt,
+        };
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [sbToken]);
 
   // Load cloud data on every authenticated login, including a fresh Android installation.
   useEffect(() => {
@@ -518,10 +567,22 @@ function App() {
     setRole('Staff');
     setLogged(true);
     setNowMs(now);
+    let syncedCloud = false;
+    if (isSupabaseConfigured() && !sbToken) {
+      const rpcRes = await pushStaffEnrollmentPublic(
+        activeOwnerId,
+        updatedMember,
+        newShift,
+      );
+      if (rpcRes?.ownerId) {
+        syncedCloud = true;
+        if (rpcRes.ownerId !== activeOwnerId) setActiveOwnerId(rpcRes.ownerId);
+      }
+    }
     notify(
       source === 're-checkin'
-        ? `Face ID re-checked in for ${updatedMember.name} · valid 5 hours`
-        : `Welcome ${updatedMember.name} · Attendance started (5h Face ID)`,
+        ? `Face ID re-checked in for ${updatedMember.name} · valid 5 hours${syncedCloud ? ' (Synced)' : ''}`
+        : `Welcome ${updatedMember.name} · Attendance started (5h Face ID${syncedCloud ? ' · Synced' : ''})`,
     );
   }
 
@@ -537,6 +598,9 @@ function App() {
       ...s,
       staff: s.staff.map((st) => (st.id === updated.id ? updated : st)),
     }));
+    if (isSupabaseConfigured() && !sbToken) {
+      await pushStaffEnrollmentPublic(activeOwnerId, updated);
+    }
     notify(
       `Face ID ${staffMember.faceEnrolled ? 'updated' : 'enrolled'} for ${staffMember.name}`,
     );
@@ -594,13 +658,34 @@ function App() {
     setRole('Staff');
     setLogged(true);
     setNowMs(now);
+    let syncedCloud = false;
+    if (isSupabaseConfigured()) {
+      if (sbToken && activeOwnerId) {
+        syncedCloud = true;
+      } else {
+        const rpcRes = await pushStaffEnrollmentPublic(
+          activeOwnerId,
+          enrolledStaff,
+          newShift,
+        );
+        if (rpcRes?.ownerId) {
+          syncedCloud = true;
+          if (rpcRes.ownerId !== activeOwnerId) setActiveOwnerId(rpcRes.ownerId);
+        }
+      }
+    }
     notify(
-      `Staff account created & Face ID enrolled for ${enrolledStaff.name} · 5h shift started`,
+      isSupabaseConfigured() && !syncedCloud
+        ? `Created locally for ${enrolledStaff.name}. Run supabase/staff_face_rpc.sql (or sign in as Owner once) to save in database.`
+        : `Staff account created & Face ID saved for ${enrolledStaff.name} · 5h shift started`,
     );
   }
 
   function handleCheckOut(staffId: string) {
     const now = Date.now();
+    const openSession = db.attendance.find(
+      (a) => a.staffId === staffId && !a.checkOut,
+    );
     mutate((s) => ({
       ...s,
       attendance: s.attendance.map((a) =>
@@ -609,6 +694,12 @@ function App() {
           : a,
       ),
     }));
+    if (openSession && isSupabaseConfigured() && !sbToken) {
+      void pushStaffAttendancePublic(activeOwnerId, {
+        ...openSession,
+        checkOut: new Date(now).toISOString(),
+      });
+    }
     setNowMs(now);
     notify('Checked out. Verify Face ID again to start a new shift.');
   }
@@ -939,7 +1030,8 @@ function App() {
         (p.name + ' ' + p.sku + ' ' + p.category + ' ' + p.color)
           .toLowerCase()
           .includes(search.toLowerCase()) &&
-        (category === 'All products' || p.category === category) &&
+        (category === 'All products' ||
+          normalizeCatalogLabel(p.category) === normalizeCatalogLabel(category)) &&
         (stockFilter === 'All stock' ||
           (stockFilter === 'Low stock'
             ? p.stock > 0 && p.stock <= p.min
@@ -2454,10 +2546,10 @@ function App() {
                     <div className="categories">
                       {[
                         'All products',
-                        ...new Set([
+                        ...dedupeCategories([
                           ...(db.categories ?? []),
                           ...db.products.map((p) => p.category),
-                        ].filter(Boolean)),
+                        ]),
                       ].map((c) => (
                         <button
                           className={c === category ? 'selected' : ''}
@@ -2616,10 +2708,10 @@ function App() {
                     >
                       {[
                         'All products',
-                        ...new Set([
+                        ...dedupeCategories([
                           ...(db.categories ?? []),
                           ...db.products.map((p) => p.category),
-                        ].filter(Boolean)),
+                        ]),
                       ].map((c) => (
                         <option key={c}>{c}</option>
                       ))}
@@ -2701,6 +2793,7 @@ function App() {
                     onSelectKey={setSelectedGroupKey}
                     onAddSize={(sample) =>
                       openForm('product', {
+                        __addingSizeFor: sample.name,
                         name: sample.name,
                         category: sample.category,
                         brand: sample.brand,
@@ -2723,6 +2816,7 @@ function App() {
                     onDuplicate={(p) =>
                       openForm('product', {
                         ...p,
+                        __addingSizeFor: p.name,
                         id: undefined,
                         sku: p.sku + '-COPY',
                       })
@@ -3699,16 +3793,18 @@ function App() {
                         <ResponsiveContainer>
                           <BarChart
                             layout="vertical"
-                            data={[
-                              ...new Set(db.products.map((p) => p.category)),
-                            ]
+                            data={dedupeCategories(db.products.map((p) => p.category))
                               .map((c) => ({
                                 name: c,
                                 total: sales.reduce(
                                   (a, s) =>
                                     a +
                                     s.items
-                                      .filter((l) => l.product.category === c)
+                                      .filter(
+                                        (l) =>
+                                          normalizeCatalogLabel(l.product.category) ===
+                                          normalizeCatalogLabel(c),
+                                      )
                                       .reduce(
                                         (n, l) => n + l.product.price * l.qty,
                                         0,
@@ -4886,8 +4982,18 @@ function App() {
               db={db}
               onSave={(data: any) => {
                 if (modal === 'product') {
+                  const allowedGroupName = edit?.id
+                    ? edit.name
+                    : edit?.__addingSizeFor;
                   if (data?.__multiSizes && Array.isArray(data.items)) {
                     const items: Product[] = data.items;
+                    const dupProduct = findDuplicateProductName(
+                      items[0]?.name || '',
+                      db.products,
+                      { editingId: edit?.id, allowedGroupName },
+                    );
+                    if (dupProduct)
+                      return notify(`Product "${dupProduct}" already exists`);
                     const dupSku = items.find((it) =>
                       db.products.some((p) => p.sku === it.sku),
                     );
@@ -4895,18 +5001,24 @@ function App() {
                       return notify(`SKU ${dupSku.sku} already exists`);
                     mutate((s) => ({
                       ...s,
-                      categories: [
-                        ...new Set([
-                          ...(s.categories ?? []),
-                          items[0]?.category,
-                        ].filter(Boolean)),
-                      ],
+                      categories: dedupeCategories([
+                        ...(s.categories ?? []),
+                        items[0]?.category,
+                      ]),
                       products: [...items, ...s.products],
                     }));
                     setSelectedGroupKey(
                       items[0]?.name.trim().toLowerCase() || '',
                     );
                   } else {
+                    const cleanName = cleanCatalogLabel(data.name || '');
+                    const dupProduct = findDuplicateProductName(
+                      cleanName,
+                      db.products,
+                      { editingId: edit?.id, allowedGroupName },
+                    );
+                    if (dupProduct)
+                      return notify(`Product "${dupProduct}" already exists`);
                     if (
                       db.products.some(
                         (p) => p.sku === data.sku && p.id !== edit?.id,
@@ -4915,18 +5027,16 @@ function App() {
                       return notify('This SKU already exists');
                     mutate((s) => ({
                       ...s,
-                      categories: [
-                        ...new Set([
-                          ...(s.categories ?? []),
-                          data.category,
-                        ].filter(Boolean)),
-                      ],
+                      categories: dedupeCategories([
+                        ...(s.categories ?? []),
+                        data.category,
+                      ]),
                       products: edit?.id
                         ? s.products.map((p) => (p.id === edit.id ? data : p))
                         : [data, ...s.products],
                     }));
                     setSelectedGroupKey(
-                      String(data.name || '').trim().toLowerCase(),
+                      cleanName.toLowerCase(),
                     );
                   }
                 } else if (

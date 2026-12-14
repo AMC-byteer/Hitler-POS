@@ -1,4 +1,5 @@
 import { readCloudTable } from './cloud-session';
+import { dedupeCategories } from './catalog-validation';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type AttendanceSession,
@@ -748,7 +749,7 @@ export async function loadStoreFromSupabase(
   return {
     loadWarnings,
     products,
-    categories: [...new Set(products.map((p) => p.category).filter(Boolean))],
+    categories: dedupeCategories(products.map((p) => p.category)),
     staff: (staffRows ?? []).map(supabaseMappers.staffFromRow),
     attendance: (attendanceRows ?? []).map(supabaseMappers.attendanceFromRow),
     suppliers: (supplierRows ?? []).map((s) => ({
@@ -845,6 +846,100 @@ export async function testSupabaseConnection(): Promise<{
       ok: false,
       message: err instanceof Error ? err.message : 'Connection failed',
     };
+  }
+}
+
+export async function fetchStoreStaffPublic(
+  ownerId = '',
+): Promise<{
+  ownerId: string;
+  staff: StaffMember[];
+  attendance: AttendanceSession[];
+} | null> {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const res = await supabaseRequest<{
+      owner_id?: string | null;
+      staff?: StaffMember[];
+      attendance?: AttendanceSession[];
+    }>('/rest/v1/rpc/list_staff_for_login', {
+      method: 'POST',
+      body: JSON.stringify({ p_owner_id: ownerId }),
+    });
+    if (!res?.owner_id) return null;
+    return {
+      ownerId: res.owner_id,
+      staff: Array.isArray(res.staff) ? res.staff : [],
+      attendance: Array.isArray(res.attendance) ? res.attendance : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushStaffEnrollmentPublic(
+  ownerId: string,
+  staff: StaffMember,
+  session?: AttendanceSession,
+): Promise<{ ownerId: string; staffId: string } | null> {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const enrolled = await supabaseRequest<{
+      owner_id?: string;
+      staff_id?: string;
+    }>('/rest/v1/rpc/enroll_staff_from_device', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_owner_id: ownerId || '',
+        p_staff_id: staff.id,
+        p_name: staff.name,
+        p_code: staff.code,
+        p_phone: staff.phone || '',
+        p_credential_id: staff.credentialId ?? null,
+        p_enrolled_mode: staff.enrolledMode ?? 'demo',
+      }),
+    });
+    const resolvedOwner = enrolled?.owner_id || ownerId;
+    const resolvedStaffId = enrolled?.staff_id || staff.id;
+    if (session && resolvedOwner) {
+      await pushStaffAttendancePublic(resolvedOwner, {
+        ...session,
+        staffId: resolvedStaffId,
+      });
+    }
+    return resolvedOwner
+      ? { ownerId: resolvedOwner, staffId: resolvedStaffId }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function pushStaffAttendancePublic(
+  ownerId: string,
+  session: AttendanceSession,
+): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false;
+  try {
+    const res = await supabaseRequest<{ ok?: boolean }>(
+      '/rest/v1/rpc/record_staff_attendance_from_device',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_owner_id: ownerId || '',
+          p_session_id: session.id,
+          p_staff_id: session.staffId,
+          p_staff_name: session.staffName,
+          p_check_in: session.checkIn,
+          p_check_out: session.checkOut,
+          p_expires_at: session.expiresAt,
+          p_source: session.source,
+        }),
+      },
+    );
+    return Boolean(res?.ok);
+  } catch {
+    return false;
   }
 }
 

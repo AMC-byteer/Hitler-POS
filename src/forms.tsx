@@ -5,6 +5,12 @@ import { PurchaseQrPreview } from './PurchaseQrPreview';
 import { purchaseLabelQuantities, labelCopyCount } from './lib/purchase-labels';
 import { updatePurchaseDraft, purchaseBatchItems, type PurchaseDraft } from './lib/purchase-batch';
 import {
+  cleanCatalogLabel,
+  dedupeCategories,
+  findDuplicateCategory,
+  findDuplicateProductName,
+} from './lib/catalog-validation';
+import {
   DEFAULT_PRODUCT_IMAGE,
   groupProductsByName,
   money,
@@ -84,17 +90,31 @@ export function RecordForm({
     },
   );
   const [returnError, setReturnError] = useState('');
-  const categoryOptions = [
-    ...new Set([
-      ...DEFAULT_CATEGORIES,
-      ...(db.categories ?? []),
-      ...db.products.map((p) => p.category).filter(Boolean),
-    ]),
-  ];
+  const categoryOptions = dedupeCategories([
+    ...DEFAULT_CATEGORIES,
+    ...(db.categories ?? []),
+    ...db.products.map((p) => p.category),
+  ]);
   const [selectedCategory, setSelectedCategory] = useState<string>(
-    value?.category || categoryOptions[0],
+    (value?.category && findDuplicateCategory(value.category, categoryOptions)) ||
+      value?.category ||
+      categoryOptions[0],
   );
   const [customCategory, setCustomCategory] = useState('');
+  const [productName, setProductName] = useState<string>(value?.name || '');
+  const [productError, setProductError] = useState('');
+  const allowedProductGroup = value?.id ? value.name : value?.__addingSizeFor;
+  const liveDuplicateProduct =
+    kind === 'product'
+      ? findDuplicateProductName(productName, db.products, {
+          editingId: value?.id,
+          allowedGroupName: allowedProductGroup,
+        })
+      : null;
+  const liveDuplicateCategory =
+    kind === 'product' && selectedCategory === '__custom__'
+      ? findDuplicateCategory(customCategory, categoryOptions)
+      : null;
   const canMultiSize = kind === 'product' && !value?.id && !value?.size;
   const [multiSize, setMultiSize] = useState(false);
   const [sizeRows, setSizeRows] = useState<
@@ -221,13 +241,46 @@ export function RecordForm({
         });
         data.id = value?.id || crypto.randomUUID();
         if (kind === 'product') {
+          const cleanName = cleanCatalogLabel(productName || data.name);
+          if (!cleanName) {
+            setProductError('Enter a product name.');
+            return;
+          }
+          const dupProduct = findDuplicateProductName(cleanName, db.products, {
+            editingId: value?.id,
+            allowedGroupName: allowedProductGroup,
+          });
+          if (dupProduct) {
+            setProductError(
+              `Product "${dupProduct}" already exists. Open "${dupProduct}" and use "+ Add size" or enter a different name.`,
+            );
+            return;
+          }
+          data.name = cleanName;
           data.price = data.mrp;
           data.stock = value?.id ? Math.max(0, Number(value.stock) || 0) : 0;
-          data.category =
-            (selectedCategory === '__custom__'
-              ? customCategory
-              : data.category || selectedCategory
-            ).trim() || 'General';
+          if (selectedCategory === '__custom__') {
+            const cleanCustomCategory = cleanCatalogLabel(customCategory);
+            if (!cleanCustomCategory) {
+              setProductError('Enter a new category name.');
+              return;
+            }
+            const dupCategory = findDuplicateCategory(
+              cleanCustomCategory,
+              categoryOptions,
+            );
+            if (dupCategory) {
+              setProductError(
+                `Category "${dupCategory}" already exists. Select "${dupCategory}" from the Category dropdown instead.`,
+              );
+              return;
+            }
+            data.category = cleanCustomCategory;
+          } else {
+            data.category =
+              cleanCatalogLabel(data.category || selectedCategory) || 'General';
+          }
+          setProductError('');
           data.brand = String(data.brand ?? '').trim();
           data.color = String(data.color ?? '').trim();
           data.supplier = String(data.supplier ?? '').trim();
@@ -329,7 +382,24 @@ export function RecordForm({
       <div className="form-grid">
         {kind === 'product' && (
           <>
-            {field('name', 'Product name')}
+            <label key="name">
+              Product name
+              <input
+                name="name"
+                type="text"
+                required
+                value={productName}
+                onChange={(e) => {
+                  setProductName(e.target.value);
+                  setProductError('');
+                }}
+              />
+              {liveDuplicateProduct && (
+                <small style={{ color: '#b91c1c', fontWeight: 600 }}>
+                  "{liveDuplicateProduct}" already exists — duplicate product names are not allowed.
+                </small>
+              )}
+            </label>
             {field(
               'sku',
               'Unique SKU',
@@ -341,7 +411,10 @@ export function RecordForm({
               <select
                 name={selectedCategory === '__custom__' ? '_cat_mode' : 'category'}
                 value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
+                onChange={(e) => {
+                  setSelectedCategory(e.target.value);
+                  setProductError('');
+                }}
               >
                 {categoryOptions.map((o) => (
                   <option key={o} value={o}>
@@ -351,15 +424,25 @@ export function RecordForm({
                 <option value="__custom__">+ Add new category...</option>
               </select>
               {selectedCategory === '__custom__' && (
-                <input
-                  name="category"
-                  type="text"
-                  required
-                  autoFocus
-                  placeholder="Enter new category name"
-                  value={customCategory}
-                  onChange={(e) => setCustomCategory(e.target.value)}
-                />
+                <>
+                  <input
+                    name="category"
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="Enter new category name"
+                    value={customCategory}
+                    onChange={(e) => {
+                      setCustomCategory(e.target.value);
+                      setProductError('');
+                    }}
+                  />
+                  {liveDuplicateCategory && (
+                    <small style={{ color: '#b91c1c', fontWeight: 600 }}>
+                      Category "{liveDuplicateCategory}" already exists — select it above instead.
+                    </small>
+                  )}
+                </>
               )}
             </label>
             {field('brand', 'Brand (optional)', 'text', '', false, 'Optional')}
@@ -499,6 +582,14 @@ export function RecordForm({
                 />
               )}
             </label>
+            {productError && (
+              <div
+                className="form-inline-error"
+                style={{ gridColumn: '1 / -1' }}
+              >
+                {productError}
+              </div>
+            )}
           </>
         )}
         {kind === 'customer' && (

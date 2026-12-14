@@ -55,6 +55,7 @@ import {
   signInOwnerWithSupabase,
   signUpOwnerWithSupabase,
 } from './lib/supabase';
+import { dedupeCategories, normalizeCatalogLabel } from './lib/catalog-validation';
 import { Button, Modal } from './ui';
 import {
   analyzeVideoFrame,
@@ -4196,7 +4197,7 @@ export function ProductVerifiedView({
 
   const categories = [
     'All categories',
-    ...new Set(products.map((p) => p.category).filter(Boolean)),
+    ...dedupeCategories(products.map((p) => p.category)),
   ];
 
   const rows = products.map((p) => {
@@ -4280,7 +4281,8 @@ export function ProductVerifiedView({
   const filteredRows = sortedRows.filter((r) => {
     if (
       categoryFilter !== 'All categories' &&
-      r.product.category !== categoryFilter
+      normalizeCatalogLabel(r.product.category) !==
+        normalizeCatalogLabel(categoryFilter)
     ) {
       return false;
     }

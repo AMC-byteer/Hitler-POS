@@ -166,6 +166,10 @@ function App() {
   const [period, setPeriod] = useState('This Week');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [expPeriod, setExpPeriod] = useState('All');
+  const [expStartDate, setExpStartDate] = useState('');
+  const [expEndDate, setExpEndDate] = useState('');
+  const [expSearch, setExpSearch] = useState('');
   const [payFilter, setPayFilter] = useState('All payments');
   const [selected, setSelected] = useState<string[]>([]);
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
@@ -908,23 +912,31 @@ function App() {
           : a.name.localeCompare(b.name),
     );
 
-  function dateMatches(date: string) {
-    if (period === 'All') return true;
-    const d = new Date(date),
-      today = new Date();
+  function dateMatches(
+    date: string,
+    activePeriod = period,
+    customStart = startDate,
+    customEnd = endDate,
+  ) {
+    if (activePeriod === 'All') return true;
+    const raw = String(date || '').trim();
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+      ? new Date(`${raw}T00:00:00`)
+      : new Date(raw);
+    const today = new Date();
     today.setHours(0, 0, 0, 0);
-    if (period === 'Custom') {
-      const start = startDate ? new Date(`${startDate}T00:00:00`) : null;
-      const end = endDate
-        ? new Date(new Date(`${endDate}T00:00:00`).getTime() + 86400000)
+    if (activePeriod === 'Custom') {
+      const start = customStart ? new Date(`${customStart}T00:00:00`) : null;
+      const end = customEnd
+        ? new Date(new Date(`${customEnd}T00:00:00`).getTime() + 86400000)
         : null;
       return (!start || d >= start) && (!end || d < end);
     }
-    if (period === 'Today') return d >= today;
-    if (period === 'Yesterday')
+    if (activePeriod === 'Today') return d >= today;
+    if (activePeriod === 'Yesterday')
       return d < today && d >= new Date(+today - 86400000);
-    if (period === 'This Week') return d >= new Date(+today - 6 * 86400000);
-    if (period === 'This Month')
+    if (activePeriod === 'This Week') return d >= new Date(+today - 6 * 86400000);
+    if (activePeriod === 'This Month')
       return (
         d.getMonth() === today.getMonth() &&
         d.getFullYear() === today.getFullYear()
@@ -3263,23 +3275,37 @@ function App() {
                 );
                 const allSalesAfterExpenses = allAfterDiscount - allExpensesSum;
                 const allProfitAfterExpenses = allGrossProfit - allExpensesSum;
+                const filteredExpenses = db.expenses
+                  .filter(
+                    (e) =>
+                      dateMatches(e.date, expPeriod, expStartDate, expEndDate) &&
+                      `${e.name} ${e.category} ${e.date}`
+                        .toLowerCase()
+                        .includes(expSearch.toLowerCase()),
+                  )
+                  .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+                const filteredExpenseSum = filteredExpenses.reduce(
+                  (sum, e) => sum + Number(e.amount || 0),
+                  0,
+                );
                 return (
                 <>
                   <div className="kpi-grid">
                     {kpi(
                       'Recorded expenses',
-                      money(expense),
+                      money(filteredExpenseSum),
                       Wallet,
                       `All-time exp: ${money(allExpensesSum)}`,
                       'amber',
+                      expPeriod === 'All' ? 'all dates' : 'in selected period',
                     )}
                     {kpi(
                       'Expense entries',
-                      String(
-                        db.expenses.filter((e) => dateMatches(e.date)).length,
-                      ),
+                      String(filteredExpenses.length),
                       Receipt,
                       `Total entries: ${db.expenses.length}`,
+                      'green',
+                      expPeriod === 'All' ? 'all dates' : 'in selected period',
                     )}
                     {kpi(
                       'After discount sales',
@@ -3298,30 +3324,187 @@ function App() {
                       'shop open to current (all-time)',
                     )}
                   </div>
-                  <section className="card">
-                    <div className="toolbar">
-                      {dateFilter}
-                      <Button
-                        variant="outline"
-                        onClick={() => csv(db.expenses, 'expenses.csv')}
-                      >
-                        <Download size={16} /> Export
-                      </Button>
+                  <div className="card toolbar">
+                    <div className="search-box">
+                      <Search size={18} />
+                      <input
+                        placeholder="Search expense description or category"
+                        value={expSearch}
+                        onChange={(e) => setExpSearch(e.target.value)}
+                      />
                     </div>
-                    <div className="record-list">
-                      {db.expenses
-                        .filter((e) => dateMatches(e.date))
-                        .map((e) => (
-                          <div key={e.id}>
-                            <div className="table-icon">
-                              <Wallet size={18} />
+                    <div className="date-control">
+                      <select
+                        aria-label="Expense date range"
+                        value={expPeriod}
+                        onChange={(e) => setExpPeriod(e.target.value)}
+                      >
+                        {[
+                          'All',
+                          'Today',
+                          'Yesterday',
+                          'This Week',
+                          'This Month',
+                          'This Year',
+                          'Custom',
+                        ].map((s) => (
+                          <option key={s} value={s}>
+                            {s === 'All' ? 'All dates' : s}
+                          </option>
+                        ))}
+                      </select>
+                      {expPeriod === 'Custom' && (
+                        <>
+                          <input
+                            aria-label="Expense start date"
+                            type="date"
+                            value={expStartDate}
+                            onChange={(e) => setExpStartDate(e.target.value)}
+                          />
+                          <input
+                            aria-label="Expense end date"
+                            type="date"
+                            value={expEndDate}
+                            onChange={(e) => setExpEndDate(e.target.value)}
+                          />
+                        </>
+                      )}
+                    </div>
+                    <Button
+                      variant="outline"
+                      disabled={!filteredExpenses.length}
+                      onClick={() =>
+                        csv(
+                          filteredExpenses.map((e, idx) => ({
+                            Sl_No: idx + 1,
+                            Description: e.name,
+                            Category: e.category,
+                            Date: e.date,
+                            Amount: Number(e.amount || 0),
+                          })),
+                          'expenses.csv',
+                        )
+                      }
+                    >
+                      <Download size={16} /> Export
+                    </Button>
+                  </div>
+                  <section className="card transactions-card">
+                    <div className="section-head">
+                      <div>
+                        <h3>Expenses Table</h3>
+                        <p>
+                          Recorded operating expenses ({filteredExpenses.length}{' '}
+                          {filteredExpenses.length === 1 ? 'entry' : 'entries'})
+                        </p>
+                      </div>
+                    </div>
+                    <div className="table-wrap desktop-table-only">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Sl No</th>
+                            <th>Description</th>
+                            <th>Category</th>
+                            <th>Date</th>
+                            <th>Amount</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredExpenses.map((e, idx) => (
+                            <tr key={e.id}>
+                              <td className="muted">
+                                <b>{idx + 1}</b>
+                              </td>
+                              <td>
+                                <b>{e.name}</b>
+                              </td>
+                              <td>
+                                <span className="payment-tag">{e.category}</span>
+                              </td>
+                              <td>{e.date}</td>
+                              <td>
+                                <b>{money(Number(e.amount))}</b>
+                              </td>
+                              <td>
+                                <div className="size-row-actions">
+                                  <Button
+                                    variant="outline"
+                                    onClick={() => openForm('expense', e)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label="Delete expense"
+                                    onClick={() =>
+                                      setConfirmDialog({
+                                        title: 'Delete expense?',
+                                        message: `Remove "${e.name}" (${money(Number(e.amount))})?`,
+                                        tone: 'danger',
+                                        confirmLabel: 'Delete expense',
+                                        onConfirm: () => {
+                                          mutate((s) => ({
+                                            ...s,
+                                            expenses: s.expenses.filter(
+                                              (x) => x.id !== e.id,
+                                            ),
+                                          }));
+                                          notify('Expense deleted');
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        {filteredExpenses.length > 0 && (
+                          <tfoot>
+                            <tr>
+                              <td colSpan={4}>
+                                <b>
+                                  All total ({filteredExpenses.length}{' '}
+                                  {filteredExpenses.length === 1
+                                    ? 'entry'
+                                    : 'entries'}
+                                  )
+                                </b>
+                              </td>
+                              <td>
+                                <b>{money(filteredExpenseSum)}</b>
+                              </td>
+                              <td />
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
+                    </div>
+                    <div
+                      className="mobile-cards-only"
+                      style={{ padding: '12px 15px' }}
+                    >
+                      {filteredExpenses.map((e, idx) => (
+                        <div key={e.id} className="mobile-record-card">
+                          <div className="mobile-record-top">
+                            <div className="mobile-record-title">
+                              <b>
+                                #{idx + 1} · {e.name}
+                              </b>
+                              <span>
+                                {e.category} · {e.date}
+                              </span>
                             </div>
-                            <div>
-                              <b>{e.name}</b>
-                              <small>{e.category}</small>
+                            <div className="mobile-record-right">
+                              <b>{money(Number(e.amount))}</b>
                             </div>
-                            <span>{e.date}</span>
-                            <b>{money(Number(e.amount))}</b>
+                          </div>
+                          <div className="size-row-actions" style={{ marginTop: 8 }}>
                             <Button
                               variant="outline"
                               onClick={() => openForm('expense', e)}
@@ -3329,6 +3512,7 @@ function App() {
                               Edit
                             </Button>
                             <button
+                              type="button"
                               className="icon-btn"
                               aria-label="Delete expense"
                               onClick={() =>
@@ -3349,11 +3533,19 @@ function App() {
                                 })
                               }
                             >
-                              <Trash2 size={17} />
+                              <Trash2 size={16} />
                             </button>
                           </div>
-                        ))}
+                        </div>
+                      ))}
                     </div>
+                    {!filteredExpenses.length && (
+                      <div className="empty">
+                        <Wallet size={36} />
+                        <h3>No expenses in this period</h3>
+                        <p>Add an expense or switch date filter to All dates.</p>
+                      </div>
+                    )}
                   </section>
                 </>
                 );

@@ -1103,6 +1103,7 @@ function App() {
     Icon: any,
     foot: string,
     tone = 'green',
+    subFoot = 'in selected period',
   ) {
     return (
       <div className="kpi card">
@@ -1112,10 +1113,10 @@ function App() {
             <Icon size={18} />
           </div>
         </div>
-        <strong>{value}</strong>
+        <strong className={tone === 'red' ? 'red' : undefined}>{value}</strong>
         <div className="kpi-foot">
           <span className={tone}>{foot}</span>
-          <span>in selected period</span>
+          <span>{subFoot}</span>
         </div>
         <svg className={`spark ${tone}`} viewBox="0 0 100 28">
           <path
@@ -3247,14 +3248,29 @@ function App() {
                 </>
               )}
 
-              {page === 'Expenses' && !isStaff && (
+              {page === 'Expenses' && !isStaff && (() => {
+                const allExpensesSum = db.expenses.reduce(
+                  (sum, e) => sum + Number(e.amount || 0),
+                  0,
+                );
+                const allAfterDiscount = db.sales.reduce(
+                  (sum, s) => sum + saleAmounts(s).afterDiscount,
+                  0,
+                );
+                const allGrossProfit = db.sales.reduce(
+                  (sum, s) => sum + saleAmounts(s).profitAmount,
+                  0,
+                );
+                const allSalesAfterExpenses = allAfterDiscount - allExpensesSum;
+                const allProfitAfterExpenses = allGrossProfit - allExpensesSum;
+                return (
                 <>
                   <div className="kpi-grid">
                     {kpi(
                       'Recorded expenses',
                       money(expense),
                       Wallet,
-                      'Selected period',
+                      `All-time exp: ${money(allExpensesSum)}`,
                       'amber',
                     )}
                     {kpi(
@@ -3263,7 +3279,23 @@ function App() {
                         db.expenses.filter((e) => dateMatches(e.date)).length,
                       ),
                       Receipt,
-                      'Selected period',
+                      `Total entries: ${db.expenses.length}`,
+                    )}
+                    {kpi(
+                      'After discount sales',
+                      money(allSalesAfterExpenses),
+                      ShoppingBag,
+                      `Sales ${money(allAfterDiscount)} − Exp ${money(allExpensesSum)}`,
+                      allSalesAfterExpenses < 0 ? 'red' : 'green',
+                      'shop open to current (all-time)',
+                    )}
+                    {kpi(
+                      'Profit',
+                      money(allProfitAfterExpenses),
+                      ChartNoAxesCombined,
+                      `Profit ${money(allGrossProfit)} − Exp ${money(allExpensesSum)}`,
+                      allProfitAfterExpenses < 0 ? 'red' : 'green',
+                      'shop open to current (all-time)',
                     )}
                   </div>
                   <section className="card">
@@ -3324,7 +3356,8 @@ function App() {
                     </div>
                   </section>
                 </>
-              )}
+                );
+              })()}
 
               {page === 'Product Verified' && !isStaff && (
                 <ProductVerifiedView

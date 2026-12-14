@@ -443,6 +443,10 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 [data-theme=dark] .verify-row-missing{background:#341c1c!important}
 .badge.danger-badge{background:#fee2e2;color:#b91c1c;font-weight:700}
 [data-theme=dark] .badge.danger-badge{background:#4c1d1d;color:#fecaca}
+.red{color:#dc2626!important}
+.kpi-icon.red{background:#fef2f2;color:#dc2626}
+[data-theme=dark] .red{color:#f87171!important}
+[data-theme=dark] .kpi-icon.red{background:#451a1a;color:#f87171}
 .customer-phone-box{display:flex;align-items:center;gap:8px;padding:6px 10px;margin:0 17px 14px;border:1px solid var(--border);border-radius:8px;background:var(--soft);color:var(--muted)}
 .customer-phone-box.invalid{border-color:#dc2626;background:#fef2f2}
 .customer-phone-box.valid{border-color:var(--accent);background:var(--green-soft)}

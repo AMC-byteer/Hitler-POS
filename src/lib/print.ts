@@ -40,8 +40,8 @@ export function buildLabelPrintCss(
       margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden;
       flex: 0 0 50mm; break-inside: avoid; break-after: auto; page-break-after: auto; }
     .print-label:last-child { break-after: auto; page-break-after: auto; }
-    .label-content { position: absolute; left: 0; top: 0; box-sizing: border-box;
-      width: 50mm; height: 25mm; padding: 1.5mm;
+    .label-content { position: absolute; left: 0; top: 2mm; box-sizing: border-box;
+      width: 50mm; height: 23mm; padding: 1.5mm;
       transform: none; display: block;
       color: #000; background: white; font-size: 9px; line-height: 1.15; }
     .label-content > b { display: block; text-align: center; font-size: 10px; }

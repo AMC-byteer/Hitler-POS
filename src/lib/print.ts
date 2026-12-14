@@ -44,12 +44,13 @@ export function buildLabelPrintCss(
       width: 49mm; height: 20mm; padding: 0.5mm;
       transform: none; display: block;
       color: #000; background: white; font-size: 9px; font-weight: 900; line-height: 1.1; }
-    .print-label .label-content > b { position: absolute; left: 0.5mm; top: 0;
-      width: 23mm; display: block; text-align: left; font-size: 11px; font-weight: 900; }
+    .print-label .label-content > b { position: absolute; left: 3.5mm; top: 0;
+      width: 20mm; display: block; text-align: left; font-size: 11px; font-weight: 900;
+      white-space: nowrap; overflow: hidden; }
     .label-content > div { display: flex; gap: 2mm; align-items: center; }
     .print-label .label-content > div { display: block; height: 20mm; }
-    .print-label .label-content span { position: absolute; left: 0.5mm; top: 4mm;
-      width: 23mm; padding: 0; line-height: 1.15; }
+    .print-label .label-content span { position: absolute; left: 3.5mm; top: 4mm;
+      width: 20mm; padding: 0; line-height: 1.15; }
     .print-label .label-product-name { display: -webkit-box; -webkit-line-clamp: 2;
       -webkit-box-orient: vertical; overflow: hidden; max-height: 5.5mm; }
     .print-label img { position: absolute; left: 25mm; top: 0;

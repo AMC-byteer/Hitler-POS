@@ -1275,16 +1275,20 @@ function App() {
         const x = index % 2 === 0 ? 0 : 52;
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
-        pdf.text(db.settings.name.slice(0, 27), x + 1.5, 5);
+        const shopName = db.settings.name.slice(0, 27);
+        pdf.setFontSize(Math.min(8, 8 * 20 / Math.max(20, pdf.getTextWidth(shopName))));
+        pdf.text(shopName, x + 4.5, 5);
         if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 26, 2, 22, 22);
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(7);
-        pdf.text(pdf.splitTextToSize(p.name, 23).slice(0, 2), x + 1.5, 9);
+        pdf.text(pdf.splitTextToSize(p.name, 20).slice(0, 2), x + 4.5, 9);
         pdf.setFontSize(6.5);
-        pdf.text(pdf.splitTextToSize([p.size, p.color].filter(Boolean).join(' '), 23).slice(0, 1), x + 1.5, 15);
-        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 1.5, 18);
+        pdf.text(pdf.splitTextToSize([p.size, p.color].filter(Boolean).join(' '), 20).slice(0, 1), x + 4.5, 15);
+        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 4.5, 18);
         pdf.setFontSize(6);
-        pdf.text(p.sku.slice(0, 24), x + 1.5, 21);
+        const labelSku = p.sku.slice(0, 24);
+        pdf.setFontSize(Math.min(6, 6 * 20 / Math.max(20, pdf.getTextWidth(labelSku))));
+        pdf.text(labelSku, x + 4.5, 21);
       });
       if (previewWindow) {
         const pdfUrl = URL.createObjectURL(pdf.output('blob'));

@@ -241,8 +241,8 @@ function App() {
   const [selected, setSelected] = useState<string[]>([]);
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
   const [labelQrLoading, setLabelQrLoading] = useState(false);
-  const [labelSize, setLabelSize] = useState('39.79 × 19.05 mm');
-  const [labelLayout, setLabelLayout] = useState<LabelPrintLayout>('thermal-reference');
+  const [labelSize, setLabelSize] = useState('50 × 25 mm');
+  const [labelLayout, setLabelLayout] = useState<LabelPrintLayout>('thermal-90');
   const [labelPrice, setLabelPrice] = useState(true);
   const [role, setRole] = useState<Role>(() => {
     try {
@@ -1259,25 +1259,30 @@ function App() {
     );
     if (!labelList.length) return;
     const { jsPDF } = await import('jspdf');
-    if (labelLayout === 'thermal-reference') {
-      const pdf = new jsPDF({ unit: 'mm', orientation: 'landscape', format: [110, 25] });
+    if (labelLayout === 'thermal-90') {
+      const pdf = new jsPDF({ unit: 'mm', orientation: 'portrait', format: [25, 50] });
       labelList.forEach(({ product: p }, index) => {
-        if (index > 0 && index % 2 === 0) pdf.addPage([110, 25], 'landscape');
-        const x = index % 2 === 0 ? 4.87 : 55.46;
+        if (index > 0) pdf.addPage([25, 50], 'portrait');
+        const x = 0;
+        pdf.advancedAPI(() => {
+        pdf.saveGraphicsState();
+        pdf.setCurrentTransformationMatrix(pdf.Matrix(0, 1, -1, 0, 25, 0));
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(6);
-        pdf.text(db.settings.name.slice(0, 27), x + 19.895, 7, { align: 'center' });
-        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 1, 8, 12, 12);
+        pdf.setFontSize(8);
+        pdf.text(db.settings.name.slice(0, 27), x + 25, 7, { align: 'center' });
+        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 2, 7, 16, 16);
         pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(5.5);
-        pdf.text(pdf.splitTextToSize(p.name, 24).slice(0, 2), x + 14, 10);
-        pdf.text([p.size, p.color].filter(Boolean).join(' ').slice(0, 25), x + 14, 15);
-        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 14, 18);
+        pdf.setFontSize(7);
+        pdf.text(pdf.splitTextToSize(p.name, 24).slice(0, 2), x + 20, 10);
+        pdf.text([p.size, p.color].filter(Boolean).join(' ').slice(0, 25), x + 20, 15);
+        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 20, 18);
         pdf.setFontSize(5);
-        pdf.text(p.sku.slice(0, 24), x + 14, 21);
+        pdf.text(p.sku.slice(0, 24), x + 20, 21);
+        pdf.restoreGraphicsState();
+        });
       });
-      pdf.save('QR-Labels-110x25mm-2up.pdf');
-      notify(`Saved ${labelList.length} labels PDF (110×25mm, 2 per row)`);
+      pdf.save('QR-Labels-50x25mm-90deg.pdf');
+      notify(`Saved ${labelList.length} labels PDF (50×25mm, rotated 90°)`);
       return;
     }
     const { width, height } = parseLabelDimensions(labelSize);
@@ -5013,7 +5018,7 @@ function App() {
                   setLabelLayout(e.target.value as LabelPrintLayout)
                 }
               >
-                <option value="thermal-reference">Sample PDF size (110 × 25 mm, 2 per row)</option>
+                <option value="thermal-90">50 × 25 mm · Rotated 90° (1 label per page)</option><option value="thermal-reference">Sample PDF size (110 × 25 mm, 2 per row)</option>
                 <option value="thermal-1up">
                   TVS LP 46 NEO (1 sticker per row)
                 </option>
@@ -5060,7 +5065,7 @@ function App() {
                   }}
                   key={`${p.id}-${copy}`}
                 >
-                  <b>{db.settings.name}</b>
+                  <div className="label-content"><b>{db.settings.name}</b>
                   <div>
                     <img src={qrs[p.id]} alt={p.sku} />
                     <span>
@@ -5071,6 +5076,7 @@ function App() {
                       {labelPrice && <b>{money(p.price)}</b>}
                       <small>{p.sku}</small>
                     </span>
+                  </div>
                   </div>
                 </div>
               ));

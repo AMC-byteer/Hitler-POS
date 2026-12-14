@@ -1,4 +1,4 @@
-export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'thermal-reference' | 'a4';
+export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'thermal-reference' | 'thermal-90' | 'a4';
 
 /**
  * Parses a label size string like "50 × 30 mm" into numeric and CSS millimetre values.
@@ -29,6 +29,23 @@ export function buildLabelPrintCss(
 ): string {
   const { width, height, widthMm, minHeightMm } = parseLabelDimensions(labelSize);
   const qrMm = height <= 32 ? 16 : height <= 42 ? 20 : 24;
+  if (layout === 'thermal-90') return `
+    @page { size: 25mm 50mm; margin: 0; }
+    .labels-print { display: block; width: 25mm; margin: 0; padding: 0; }
+    .print-label { position: relative; display: block; box-sizing: border-box;
+      width: 25mm !important; height: 50mm !important; min-height: 50mm !important;
+      margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden;
+      break-inside: avoid; break-after: page; page-break-after: always; }
+    .print-label:last-child { break-after: auto; page-break-after: auto; }
+    .label-content { position: absolute; left: 0; top: 0; box-sizing: border-box;
+      width: 50mm; height: 25mm; padding: 1.5mm;
+      transform: rotate(90deg) translateY(-100%); transform-origin: top left;
+      color: #000; background: white; font-size: 9px; line-height: 1.15; }
+    .label-content > b { display: block; text-align: center; font-size: 10px; }
+    .label-content > div { display: flex; gap: 2mm; align-items: center; }
+    .print-label img { width: 16mm; height: 16mm; }
+    .print-label small { display: block; font-size: 7px; }
+  `;
 
   if (layout === 'thermal-reference') {
     return `
@@ -42,7 +59,7 @@ export function buildLabelPrintCss(
         font-size: 7px; line-height: 1.1; break-inside: avoid; page-break-inside: avoid;
       }
       .print-label:nth-child(even) { margin-left: 10.8mm !important; }
-      .print-label > b { font-size: 8px; margin-bottom: 1px; }
+      .print-label .label-content > b { font-size: 8px; margin-bottom: 1px; }
       .print-label img { width: 12mm; height: 12mm; image-rendering: pixelated; }
       .print-label small { color: #000; font-size: 6px; }
     `;
@@ -71,7 +88,7 @@ export function buildLabelPrintCss(
         page-break-after: always;
       }
       .print-label:last-child { break-after: auto; page-break-after: auto; }
-      .print-label > b { font-size: ${height <= 32 ? '9px' : '10px'}; margin-bottom: 1.5px; }
+      .print-label .label-content > b { font-size: ${height <= 32 ? '9px' : '10px'}; margin-bottom: 1.5px; }
       .print-label img { width: ${qrMm}mm; height: ${qrMm}mm; image-rendering: pixelated; }
       .print-label small { color: #000; font-size: ${height <= 32 ? '7px' : '8px'}; }
     `;
@@ -104,7 +121,7 @@ export function buildLabelPrintCss(
         break-inside: avoid;
         page-break-inside: avoid;
       }
-      .print-label > b { font-size: ${height <= 32 ? '9px' : '10px'}; margin-bottom: 1.5px; }
+      .print-label .label-content > b { font-size: ${height <= 32 ? '9px' : '10px'}; margin-bottom: 1.5px; }
       .print-label img { width: ${qrMm}mm; height: ${qrMm}mm; image-rendering: pixelated; }
       .print-label small { color: #000; font-size: ${height <= 32 ? '7px' : '8px'}; }
     `;
@@ -193,13 +210,13 @@ export function buildPrintDocumentHtml({
     page-break-inside: avoid;
     max-width: 100%;
   }
-  .print-label > b {
+  .print-label .label-content > b {
     display: block;
     text-align: center;
     font-size: 10px;
     margin-bottom: 2px;
   }
-  .print-label > div {
+  .print-label .label-content > div {
     display: flex;
     align-items: center;
     gap: 4px;

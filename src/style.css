@@ -506,3 +506,5 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 @media print{.invoice-send-panel{display:none!important}}
 .label-print-actions{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:16px}
 .label-print-actions .btn{width:100%;min-height:44px}
+
+.label-content{display:contents}.print-label>.label-content{display:contents}.label-content>div{display:flex;align-items:center;gap:8px}.label-content>b{display:block;text-align:center}

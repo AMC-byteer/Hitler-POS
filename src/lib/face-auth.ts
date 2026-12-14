@@ -56,6 +56,7 @@ export const VERIFY_POSE_STEPS: {
 export type StoredFaceTemplate = {
   v: 2;
   poses: Record<string, number[]>;
+  photo?: string;
   createdAt: string;
 };
 
@@ -167,13 +168,34 @@ export function compareDescriptors(live: number[], stored: number[]): number {
 
 export function serializeFaceTemplate(
   poses: Record<string, number[]>,
+  photo?: string,
+  createdAt = new Date().toISOString(),
 ): string {
   const payload: StoredFaceTemplate = {
     v: 2,
     poses,
-    createdAt: new Date().toISOString(),
+    ...(photo && photo.startsWith('data:image/') ? { photo } : {}),
+    createdAt,
   };
   return FACE_TEMPLATE_PREFIX + JSON.stringify(payload);
+}
+
+export function getFaceTemplatePhoto(credentialId?: string): string | null {
+  const tmpl = parseFaceTemplate(credentialId);
+  return tmpl?.photo && tmpl.photo.startsWith('data:image/')
+    ? tmpl.photo
+    : null;
+}
+
+export function attachPhotoToFaceTemplate(
+  credentialId: string,
+  photo: string,
+): string {
+  if (!photo || !photo.startsWith('data:image/')) return credentialId;
+  const tmpl = parseFaceTemplate(credentialId);
+  if (!tmpl) return credentialId;
+  if (tmpl.photo && tmpl.photo.startsWith('data:image/')) return credentialId;
+  return serializeFaceTemplate(tmpl.poses, photo, tmpl.createdAt);
 }
 
 export function parseFaceTemplate(
@@ -416,4 +438,34 @@ export function analyzeVideoFrame(
     },
     nextLuma16: luma16,
   };
+}
+
+/**
+ * Captures a compact centered portrait JPEG thumbnail from a live <video> element
+ * for staff directory display without inflating database size.
+ */
+export function captureFaceThumbnail(
+  videoEl: HTMLVideoElement,
+  size = 128,
+): string | undefined {
+  try {
+    const vw = videoEl.videoWidth || 0;
+    const vh = videoEl.videoHeight || 0;
+    if (!vw || !vh) return undefined;
+    const crop = Math.max(48, Math.floor(Math.min(vw, vh) * 0.78));
+    const sx = Math.max(0, Math.floor((vw - crop) / 2));
+    const sy = Math.max(0, Math.floor((vh - crop) / 2));
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.translate(size, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(videoEl, sx, sy, crop, crop, 0, 0, size, size);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    return dataUrl.startsWith('data:image/') ? dataUrl : undefined;
+  } catch {
+    return undefined;
+  }
 }

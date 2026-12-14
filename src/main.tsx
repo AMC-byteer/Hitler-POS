@@ -25,7 +25,7 @@ import {
   Trash2,
   Printer,
   Download,
-  Share2,
+  MessageCircle,
   Check,
   Sun,
   LogOut,
@@ -117,7 +117,12 @@ import {
   pushStaffEnrollmentPublic,
   pushStaffAttendancePublic,
 } from './lib/supabase';
-import { isCameraFaceCredential } from './lib/face-auth';
+import { getFaceTemplatePhoto, isCameraFaceCredential } from './lib/face-auth';
+import {
+  buildWhatsAppReceiptText,
+  buildWhatsAppSendUrl,
+  resolveSalePhone,
+} from './lib/whatsapp-receipt';
 import './style.css';
 import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
 
@@ -208,6 +213,11 @@ function App() {
   const [received, setReceived] = useState('');
   const [split, setSplit] = useState('');
   const [invoice, setInvoice] = useState<Sale | null>(null);
+  const [waPhoneOverride, setWaPhoneOverride] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWaPhoneOverride(null);
+  }, [invoice?.id, modal]);
   const [mobileCart, setMobileCart] = useState(false);
   const [selectedGroupKey, setSelectedGroupKey] = useState('');
   const [billingSizeGroup, setBillingSizeGroup] = useState<ProductGroup | null>(
@@ -543,7 +553,16 @@ function App() {
         enrolledMode: enrolled.mode,
       };
     } else if (hasCameraFace) {
-      await promptCameraFaceId('verify', staffMember);
+      const verified = await promptCameraFaceId('verify', staffMember);
+      if (
+        verified.credentialId &&
+        verified.credentialId !== staffMember.credentialId
+      ) {
+        updatedMember = {
+          ...staffMember,
+          credentialId: verified.credentialId,
+        };
+      }
     } else {
       await verifyStaffFaceId(staffMember);
     }
@@ -929,6 +948,7 @@ function App() {
       id: `${db.settings.prefix}-${db.sequence}`,
       date: new Date().toISOString(),
       customer: saleCustomerName,
+      customerPhone: cleanPhone,
       items: cart,
       mrpTotal: total.mrpTotal,
       subtotal: total.subtotal,
@@ -2114,17 +2134,24 @@ function App() {
               </button>
             )}
             <button className="avatar" onClick={() => setPage('Profile')}>
-              {isStaff
-                ? (currentStaff?.name
-                    .split(' ')
-                    .map((n) => n[0])
-                    .slice(0, 2)
-                    .join('') ?? 'ST')
-                : (currentOwner?.name ?? 'AM')
-                    .split(' ')
-                    .map((n) => n[0])
-                    .slice(0, 2)
-                    .join('')}
+              {isStaff && getFaceTemplatePhoto(currentStaff?.credentialId) ? (
+                <img
+                  src={getFaceTemplatePhoto(currentStaff?.credentialId)!}
+                  alt={currentStaff?.name || 'Staff'}
+                />
+              ) : isStaff ? (
+                (currentStaff?.name
+                  .split(' ')
+                  .map((n) => n[0])
+                  .slice(0, 2)
+                  .join('') ?? 'ST')
+              ) : (
+                (currentOwner?.name ?? 'AM')
+                  .split(' ')
+                  .map((n) => n[0])
+                  .slice(0, 2)
+                  .join('')
+              )}
             </button>
           </div>
         </header>
@@ -4659,38 +4686,56 @@ function App() {
               </div>
             )}
             <Invoice sale={invoice} db={db} />
-            <div className="invoice-actions">
-              <Button variant="outline" onClick={() => window.print()}>
-                <Printer size={16} /> Print
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => void exportPDF(invoice)}
-              >
-                <Download size={16} /> PDF
-              </Button>
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  const a = saleAmounts(invoice);
-                  const text = `${db.settings.name} | ${invoice.id} | MRP ${money(a.mrp)} | Discount ${money(a.discount)} | After Discount ${money(a.afterDiscount)} | Total ${money(a.payable)} | Thank you for shopping with us.`;
-                  if (navigator.share) {
-                    try {
-                      await navigator.share({ title: invoice.id, text });
-                    } catch {}
-                  } else {
-                    try {
-                      await navigator.clipboard.writeText(text);
-                      notify('Invoice summary copied');
-                    } catch {
-                      download(invoice.id + '.txt', text);
-                    }
-                  }
-                }}
-              >
-                <Share2 size={16} /> Share
-              </Button>
-            </div>
+            {(() => {
+              const activeWaPhone =
+                waPhoneOverride !== null
+                  ? waPhoneOverride
+                  : resolveSalePhone(invoice, db.customers);
+              return (
+                <div className="invoice-send-panel">
+                  <label className="invoice-wa-box">
+                    <span>
+                      <Phone size={13} /> Customer mobile (WhatsApp)
+                    </span>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      placeholder="10-digit mobile number"
+                      value={activeWaPhone}
+                      onChange={(e) => setWaPhoneOverride(e.target.value)}
+                    />
+                  </label>
+                  <div className="invoice-actions invoice-actions-two">
+                    <Button variant="outline" onClick={() => window.print()}>
+                      <Printer size={16} /> Print
+                    </Button>
+                    <Button
+                      className="wa-send-btn"
+                      onClick={() => {
+                        const text = buildWhatsAppReceiptText(
+                          invoice,
+                          db.settings,
+                          saleAmounts(invoice),
+                        );
+                        const waUrl = buildWhatsAppSendUrl(
+                          activeWaPhone,
+                          text,
+                        );
+                        if (!waUrl) {
+                          return notify(
+                            'Enter a valid 10-digit customer mobile number for WhatsApp',
+                          );
+                        }
+                        window.open(waUrl, '_blank', 'noopener,noreferrer');
+                        notify(`Opening WhatsApp for ${activeWaPhone.trim()}`);
+                      }}
+                    >
+                      <MessageCircle size={16} /> WhatsApp
+                    </Button>
+                  </div>
+                </div>
+              );
+            })()}
             {modal === 'success' ? (
               <Button
                 className="full"
@@ -5532,6 +5577,10 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
       </small>
       <p>
         Bill to: <b>{s.customer}</b>
+        {(() => {
+          const billPhone = resolveSalePhone(s, db.customers);
+          return billPhone && billPhone !== s.customer ? ` · ${billPhone}` : '';
+        })()}
       </p>
       <div className="invoice-3col-head">
         <span>Item</span>

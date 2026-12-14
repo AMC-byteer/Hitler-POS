@@ -29,6 +29,7 @@ export type Sale = {
   id: string;
   date: string;
   customer: string;
+  customerPhone?: string;
   items: Line[];
   mrpTotal?: number;
   subtotal: number;

@@ -59,7 +59,10 @@ import { dedupeCategories, normalizeCatalogLabel } from './lib/catalog-validatio
 import { Button, Modal } from './ui';
 import {
   analyzeVideoFrame,
+  attachPhotoToFaceTemplate,
+  captureFaceThumbnail,
   ENROLL_POSE_STEPS,
+  getFaceTemplatePhoto,
   isCameraFaceCredential,
   serializeFaceTemplate,
   verifyAgainstStoredTemplate,
@@ -432,11 +435,18 @@ export function LoginScreen({
                         }}
                       >
                         <div className="avatar">
-                          {s.name
-                            .split(' ')
-                            .map((n) => n[0])
-                            .slice(0, 2)
-                            .join('')}
+                          {getFaceTemplatePhoto(s.credentialId) ? (
+                            <img
+                              src={getFaceTemplatePhoto(s.credentialId)!}
+                              alt={s.name}
+                            />
+                          ) : (
+                            s.name
+                              .split(' ')
+                              .map((n) => n[0])
+                              .slice(0, 2)
+                              .join('')
+                          )}
                         </div>
                         <div className="staff-picker-meta">
                           <b>{s.name}</b>
@@ -877,16 +887,34 @@ export function StaffMobileHome({
     { mrp: 0, discount: 0, afterDiscount: 0, payable: 0 },
   );
 
+  const staffPhoto = getFaceTemplatePhoto(staff.credentialId);
+  const staffInitials = staff.name
+    .split(' ')
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+
   return (
     <div className="staff-home">
       <div className="card shift-hero">
         <div className="shift-hero-top">
-          <div>
-            <span className="badge">
-              {activeShift ? 'Face ID Checked In' : 'Not Checked In'}
-            </span>
-            <h3>{staff.name}</h3>
-            <small>{staff.code} · Mobile POS</small>
+          <div className="staff-dir-person">
+            <div className={`staff-face-thumb ${staffPhoto ? 'has-photo' : ''}`}>
+              {staffPhoto ? (
+                <img src={staffPhoto} alt={staff.name} />
+              ) : (
+                <span>{staffInitials || 'ST'}</span>
+              )}
+            </div>
+            <div>
+              <span className="badge">
+                {activeShift ? 'Face ID Checked In' : 'Not Checked In'}
+              </span>
+              <h3>{staff.name}</h3>
+              <small>{staff.code} · Mobile POS</small>
+            </div>
           </div>
           <div className="face-pill">
             <Clock size={12} />
@@ -1031,6 +1059,9 @@ export function StaffAttendanceView({
 }) {
   const [staffFilter, setStaffFilter] = useState('All staff');
   const [busy, setBusy] = useState(false);
+  const [previewFaceStaff, setPreviewFaceStaff] = useState<StaffMember | null>(
+    null,
+  );
 
   const visibleStaff = db.staff.filter((s) => !isLegacyDemoStaff(s));
   const hiddenDemoIds = new Set(
@@ -1058,19 +1089,37 @@ export function StaffAttendanceView({
     ? activeAttendanceForStaff(db.attendance, currentStaff.id, nowMs)
     : null;
 
+  const myPhoto = currentStaff ? getFaceTemplatePhoto(currentStaff.credentialId) : null;
+  const myInitials = (currentStaff?.name || 'ST')
+    .split(' ')
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+
   return (
     <div className="attendance-page">
       {!isOwner && currentStaff && (
         <section className="card shift-hero">
           <div className="shift-hero-top">
-            <div>
-              <span className={`badge ${myActive ? '' : 'amber'}`}>
-                {myActive ? 'On shift · Face ID active' : 'Re-check-in needed'}
-              </span>
-              <h3>{currentStaff.name}</h3>
-              <small>
-                5-hour Face ID attendance cycle · Auto-closes at 5h expiry
-              </small>
+            <div className="staff-dir-person">
+              <div className={`staff-face-thumb ${myPhoto ? 'has-photo' : ''}`}>
+                {myPhoto ? (
+                  <img src={myPhoto} alt={currentStaff.name} />
+                ) : (
+                  <span>{myInitials}</span>
+                )}
+              </div>
+              <div>
+                <span className={`badge ${myActive ? '' : 'amber'}`}>
+                  {myActive ? 'On shift · Face ID active' : 'Re-check-in needed'}
+                </span>
+                <h3>{currentStaff.name}</h3>
+                <small>
+                  5-hour Face ID attendance cycle · Auto-closes at 5h expiry
+                </small>
+              </div>
             </div>
             <div className="face-pill">
               <Clock size={14} />
@@ -1238,11 +1287,39 @@ export function StaffAttendanceView({
                     const totalMin = db.attendance
                       .filter((a) => a.staffId === s.id)
                       .reduce((sum, a) => sum + workedMinutes(a, nowMs), 0);
+                    const facePhoto = getFaceTemplatePhoto(s.credentialId);
+                    const initials = s.name
+                      .split(' ')
+                      .map((n) => n[0])
+                      .slice(0, 2)
+                      .join('')
+                      .toUpperCase();
                     return (
                       <tr key={s.id}>
                         <td>
-                          <b>{s.name}</b>
-                          <small>{s.active ? 'Active' : 'Inactive'}</small>
+                          <div className="staff-dir-person">
+                            <button
+                              type="button"
+                              className={`staff-face-thumb ${facePhoto ? 'has-photo' : ''}`}
+                              disabled={!facePhoto}
+                              title={
+                                facePhoto
+                                  ? `View ${s.name}'s enrolled Face ID photo`
+                                  : 'Face photo captured on scan'
+                              }
+                              onClick={() => facePhoto && setPreviewFaceStaff(s)}
+                            >
+                              {facePhoto ? (
+                                <img src={facePhoto} alt={`${s.name} face`} />
+                              ) : (
+                                <span>{initials || 'ST'}</span>
+                              )}
+                            </button>
+                            <div>
+                              <b>{s.name}</b>
+                              <small>{s.active ? 'Active' : 'Inactive'}</small>
+                            </div>
+                          </div>
                         </td>
                         <td>
                           {s.code}
@@ -1324,14 +1401,35 @@ export function StaffAttendanceView({
                 const totalMin = db.attendance
                   .filter((a) => a.staffId === s.id)
                   .reduce((sum, a) => sum + workedMinutes(a, nowMs), 0);
+                const facePhoto = getFaceTemplatePhoto(s.credentialId);
+                const initials = s.name
+                  .split(' ')
+                  .map((n) => n[0])
+                  .slice(0, 2)
+                  .join('')
+                  .toUpperCase();
                 return (
                   <div key={s.id} className="mobile-record-card">
                     <div className="mobile-record-top">
-                      <div className="mobile-record-title">
-                        <b>{s.name}</b>
-                        <span>
-                          {s.code} · {s.phone}
-                        </span>
+                      <div className="staff-dir-person">
+                        <button
+                          type="button"
+                          className={`staff-face-thumb ${facePhoto ? 'has-photo' : ''}`}
+                          disabled={!facePhoto}
+                          onClick={() => facePhoto && setPreviewFaceStaff(s)}
+                        >
+                          {facePhoto ? (
+                            <img src={facePhoto} alt={`${s.name} face`} />
+                          ) : (
+                            <span>{initials || 'ST'}</span>
+                          )}
+                        </button>
+                        <div className="mobile-record-title">
+                          <b>{s.name}</b>
+                          <span>
+                            {s.code} · {s.phone}
+                          </span>
+                        </div>
                       </div>
                       <span
                         className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
@@ -1585,6 +1683,27 @@ export function StaffAttendanceView({
           )}
         </div>
       </section>
+
+      {previewFaceStaff && getFaceTemplatePhoto(previewFaceStaff.credentialId) && (
+        <Modal
+          title={`${previewFaceStaff.name} · Enrolled Face ID`}
+          onClose={() => setPreviewFaceStaff(null)}
+        >
+          <div className="staff-face-preview-modal">
+            <img
+              src={getFaceTemplatePhoto(previewFaceStaff.credentialId)!}
+              alt={`${previewFaceStaff.name} enrolled face`}
+            />
+            <div>
+              <b>{previewFaceStaff.name}</b>
+              <p className="muted">
+                {previewFaceStaff.code} · {previewFaceStaff.phone}
+              </p>
+              <span className="badge">Camera Face ID ✓</span>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -2492,7 +2611,16 @@ export function ProfileSection({
     <section className="profile-section">
       <div className="card profile-header-card">
         <div className="profile-id-row">
-          <div className="avatar profile-avatar">{initials || 'UP'}</div>
+          <div className="avatar profile-avatar">
+            {isStaff && getFaceTemplatePhoto(currentStaff?.credentialId) ? (
+              <img
+                src={getFaceTemplatePhoto(currentStaff?.credentialId)!}
+                alt={displayName}
+              />
+            ) : (
+              initials || 'UP'
+            )}
+          </div>
           <div className="profile-id-meta">
             <div className="profile-name-line">
               <h2>{displayName}</h2>
@@ -6046,6 +6174,7 @@ export function FaceIdCameraModal({
     let timer: ReturnType<typeof setInterval> | null = null;
     let prevLuma: number[] | null = null;
     const enrollPoses: Record<string, number[]> = {};
+    let enrollPhoto: string | undefined;
     const verifySamples: number[][] = [];
     let currentIdx = 0;
     let stableHits = 0;
@@ -6154,6 +6283,9 @@ export function FaceIdCameraModal({
 
             if (stableHits >= 4) {
               enrollPoses[pose.id] = analysis.descriptor;
+              if (pose.id === 'center' || pose.id === 'confirm') {
+                enrollPhoto = captureFaceThumbnail(v) ?? enrollPhoto;
+              }
               lastCapturedVec = analysis.descriptor;
               stableHits = 0;
               maxStepMotion = 0;
@@ -6164,7 +6296,11 @@ export function FaceIdCameraModal({
                 setStepIdx(currentIdx);
                 setStatusMsg(ENROLL_POSE_STEPS[currentIdx].instruction);
               } else {
-                const credentialId = serializeFaceTemplate(enrollPoses);
+                enrollPhoto = enrollPhoto ?? captureFaceThumbnail(v);
+                const credentialId = serializeFaceTemplate(
+                  enrollPoses,
+                  enrollPhoto,
+                );
                 stopStream();
                 setCamState('matched');
                 setStatusMsg('All 5 face positions locked with high security ✓');
@@ -6206,6 +6342,20 @@ export function FaceIdCameraModal({
                   verifySamples,
                   others,
                 );
+                let nextCredentialId = staff.credentialId || '';
+                if (
+                  check.matched &&
+                  nextCredentialId &&
+                  !getFaceTemplatePhoto(nextCredentialId)
+                ) {
+                  const snap = captureFaceThumbnail(v);
+                  if (snap) {
+                    nextCredentialId = attachPhotoToFaceTemplate(
+                      nextCredentialId,
+                      snap,
+                    );
+                  }
+                }
                 stopStream();
                 setMatchPct(Math.round(check.score * 100));
                 if (check.matched) {
@@ -6216,7 +6366,7 @@ export function FaceIdCameraModal({
                   setTimeout(() => {
                     if (!cancelled)
                       onSuccess({
-                        credentialId: staff.credentialId || '',
+                        credentialId: nextCredentialId,
                         mode: 'demo',
                       });
                   }, 450);

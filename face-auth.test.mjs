@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  attachPhotoToFaceTemplate,
   extractFaceDescriptorFromGrid,
+  getFaceTemplatePhoto,
   serializeFaceTemplate,
   parseFaceTemplate,
   isCameraFaceCredential,
@@ -85,4 +87,22 @@ test('camera Face ID rejects a different face or imposter profile', () => {
   );
   assert.equal(imposterResult.matched, false);
   assert.match(imposterResult.reason || '', /Meera/);
+});
+
+test('face template embeds and upgrades staff face thumbnail without breaking verification', () => {
+  const poses = {
+    center: extractFaceDescriptorFromGrid(makeSyntheticFaceGrid(0, 1)),
+    confirm: extractFaceDescriptorFromGrid(makeSyntheticFaceGrid(0.01, 1)),
+  };
+  const fakePhoto = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+  const enrolledWithPhoto = serializeFaceTemplate(poses, fakePhoto);
+  assert.equal(getFaceTemplatePhoto(enrolledWithPhoto), fakePhoto);
+  assert.equal(verifyAgainstStoredTemplate(enrolledWithPhoto, [poses.center]).matched, true);
+
+  const legacyWithoutPhoto = serializeFaceTemplate(poses);
+  assert.equal(getFaceTemplatePhoto(legacyWithoutPhoto), null);
+  const upgraded = attachPhotoToFaceTemplate(legacyWithoutPhoto, fakePhoto);
+  assert.equal(getFaceTemplatePhoto(upgraded), fakePhoto);
+  assert.equal(verifyAgainstStoredTemplate(upgraded, [poses.center]).matched, true);
 });

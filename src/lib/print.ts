@@ -37,20 +37,26 @@ export function buildLabelPrintCss(
     .label-print-row:last-child { break-after: auto; page-break-after: auto; }
     .print-label { position: relative; display: block; box-sizing: border-box;
       width: 50mm !important; height: 25mm !important; min-height: 25mm !important;
-      margin: 0 !important; padding: 0 !important; border: 0.25mm solid #000 !important; overflow: hidden;
+      margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden;
       flex: 0 0 50mm; break-inside: avoid; break-after: auto; page-break-after: auto; }
     .print-label:last-child { break-after: auto; page-break-after: auto; }
+    .print-label::after { content: ''; position: absolute; inset: 1mm 0.75mm 2mm;
+      border: 0.2mm solid #000; pointer-events: none; }
     .label-content { position: absolute; left: 0.5mm; top: 2mm; box-sizing: border-box;
-      width: 49mm; height: 22mm; padding: 0.5mm;
+      width: 49mm; height: 20mm; padding: 0.5mm;
       transform: none; display: block;
-      color: #000; background: white; font-size: 10px; font-weight: 900; line-height: 1.1; }
-    .print-label .label-content > b { position: absolute; left: 22mm; top: 0;
+      color: #000; background: white; font-size: 9px; font-weight: 900; line-height: 1.1; }
+    .print-label .label-content > b { position: absolute; left: 21mm; top: 0;
       width: 25mm; display: block; text-align: center; font-size: 11px; font-weight: 900; }
     .label-content > div { display: flex; gap: 2mm; align-items: center; }
-    .print-label .label-content > div { gap: 1mm; height: 21mm; }
-    .print-label .label-content span { padding-top: 3mm; flex: 1; }
-    .print-label img { width: 20mm; height: 20mm; image-rendering: pixelated; }
-    .print-label small { display: block; font-size: 8px; font-weight: 900; color: #000; }
+    .print-label .label-content > div { display: block; height: 20mm; }
+    .print-label .label-content span { position: absolute; left: 21mm; top: 4mm;
+      width: 25mm; padding: 0; line-height: 1.15; }
+    .print-label .label-product-name { display: -webkit-box; -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical; overflow: hidden; max-height: 5.5mm; }
+    .print-label img { position: absolute; left: 0.5mm; top: 0.5mm;
+      width: 18.5mm; height: 18.5mm; image-rendering: pixelated; }
+    .print-label small { display: block; font-size: 7.5px; font-weight: 900; color: #000; }
   `;
 
   if (layout === 'thermal-reference') {

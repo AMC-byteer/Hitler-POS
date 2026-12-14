@@ -4521,7 +4521,7 @@ function App() {
                 {money(total.total)}
               </Button>
               <small className="muted">
-                Demo payment recording. No real payment is verified
+                Local payment recording. No real payment is verified
                 automatically.
               </small>
             </div>

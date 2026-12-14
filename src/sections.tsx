@@ -94,7 +94,11 @@ export function LoginScreen({
     phone: string;
   }) => Promise<void>;
 }) {
-  const activeStaff = db.staff.filter((s) => s.active);
+  const isLegacyDemoStaff = (s: StaffMember) =>
+    /^st-00[1-3]$/.test(s.id) &&
+    !isCameraFaceCredential(s.credentialId) &&
+    s.enrolledMode !== 'webauthn';
+  const activeStaff = db.staff.filter((s) => s.active && !isLegacyDemoStaff(s));
   const [tab, setTab] = useState<Role>(activeStaff.length ? 'Staff' : 'Owner');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [passwordVisible, setPasswordVisible] = useState(false);

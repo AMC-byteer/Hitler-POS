@@ -1259,12 +1259,14 @@ function App() {
     doc.save(`${s.id}.pdf`);
   }
 
-  async function exportLabelsPDF() {
+  async function exportLabelsPDF(openPrintPreview = false) {
     const labelList = expandLabelCopies(
       db.products.filter((p) => selected.includes(p.id)),
       purchaseLabelBatch ?? Object.fromEntries(selected.map((id) => [id, 1])),
     );
     if (!labelList.length) return;
+    // Open synchronously while the click still has user activation.
+    const previewWindow = openPrintPreview ? window.open('about:blank', '_blank') : null;
     const { jsPDF } = await import('jspdf');
     if (labelLayout === 'thermal-horizontal') {
       const pdf = new jsPDF({ unit: 'mm', orientation: 'landscape', format: [102, 25] });
@@ -1284,8 +1286,21 @@ function App() {
         pdf.setFontSize(6);
         pdf.text(p.sku.slice(0, 24), x + 1.5, 21);
       });
-      pdf.save('QR-Labels-50x25mm-2up.pdf');
-      notify(`Saved ${labelList.length} labels PDF (50×25mm, 2 stickers per row)`);
+      if (previewWindow) {
+        const pdfUrl = URL.createObjectURL(pdf.output('blob'));
+        previewWindow.location.href = pdfUrl;
+        // Keep the document available while the customer uses the PDF print dialog.
+        const cleanupTimer = window.setInterval(() => {
+          if (previewWindow.closed) {
+            URL.revokeObjectURL(pdfUrl);
+            window.clearInterval(cleanupTimer);
+          }
+        }, 30_000);
+        notify('Print PDF at Actual size / 100% on 102 × 25 mm stock. Turn off auto-rotate.');
+      } else {
+        pdf.save('QR-Labels-50x25mm-2up.pdf');
+        notify(openPrintPreview ? 'Preview was blocked. Open the downloaded PDF and print at Actual size.' : `Saved ${labelList.length} labels PDF (50×25mm, 2 stickers per row)`);
+      }
       return;
     }
     const { width, height } = parseLabelDimensions(labelSize);
@@ -5007,6 +5022,9 @@ function App() {
               : selected.length}{' '}
             labels · Select <b>TVS LP 46 NEO</b> in print dialog with 100% scale.
           </p>
+          {labelLayout === 'thermal-horizontal' && (
+            <p className="muted">QR sticker: <b>50 × 25 mm each</b> · Two stickers per row · Full row paper: <b>102 × 25 mm</b> (2 mm gap). Print the PDF at <b>Actual size / 100%</b>, with auto-rotate off. Select the LP 46 NEO label printer.</p>
+          )}
           <div className="label-print-controls">
             <label>
               Label size
@@ -5106,7 +5124,9 @@ function App() {
                 selected.some((id) => !qrs[id])
               }
               onClick={() =>
-                printElement(labelsPrintRef.current, {
+                labelLayout === 'thermal-horizontal' && !(window as Window & { __KYNTRIX_ANDROID_BUNDLED__?: boolean }).__KYNTRIX_ANDROID_BUNDLED__
+                ? void exportLabelsPDF(true)
+                : printElement(labelsPrintRef.current, {
                   title: 'Product QR Labels',
                   extraCss: buildLabelPrintCss(labelSize, labelLayout),
                 })

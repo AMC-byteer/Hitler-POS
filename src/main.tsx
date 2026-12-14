@@ -1269,17 +1269,21 @@ function App() {
       labelList.forEach(({ product: p }, index) => {
         if (index > 0 && index % 2 === 0) pdf.addPage([102, 25], 'landscape');
         const x = index % 2 === 0 ? 0 : 52;
+        pdf.setDrawColor(0);
+        pdf.setLineWidth(0.25);
+        pdf.rect(x + 0.5, 0.5, 49, 24);
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
         pdf.text(db.settings.name.slice(0, 27), x + 34, 8, { align: 'center' });
-        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 1.5, 6, 18, 18);
+        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 1, 3, 20, 20);
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(7);
-        pdf.text(pdf.splitTextToSize(p.name, 24).slice(0, 2), x + 20, 12);
-        pdf.text([p.size, p.color].filter(Boolean).join(' ').slice(0, 25), x + 20, 17);
-        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 20, 20);
-        pdf.setFontSize(5);
-        pdf.text(p.sku.slice(0, 24), x + 20, 23);
+        pdf.setFontSize(7.5);
+        pdf.text(pdf.splitTextToSize(p.name, 26).slice(0, 2), x + 22, 12);
+        pdf.setFontSize(6.5);
+        pdf.text(pdf.splitTextToSize([p.size, p.color].filter(Boolean).join(' '), 26).slice(0, 1), x + 22, 17);
+        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 22, 20);
+        pdf.setFontSize(6);
+        pdf.text(p.sku.slice(0, 24), x + 22, 23);
       });
       pdf.save('QR-Labels-50x25mm-2up.pdf');
       notify(`Saved ${labelList.length} labels PDF (50×25mm, 2 stickers per row)`);

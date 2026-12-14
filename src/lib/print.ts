@@ -43,11 +43,12 @@ export function buildLabelPrintCss(
     .label-content { position: absolute; left: 0; top: 2mm; box-sizing: border-box;
       width: 50mm; height: 23mm; padding: 1.5mm;
       transform: none; display: block;
-      color: #000; background: white; font-size: 9px; line-height: 1.15; }
+      color: #000; background: white; font-size: 9px; font-weight: 700; line-height: 1.15; }
     .label-content > b { display: block; text-align: center; font-size: 10px; }
     .label-content > div { display: flex; gap: 2mm; align-items: center; }
-    .print-label img { width: 16mm; height: 16mm; }
-    .print-label small { display: block; font-size: 7px; }
+    .print-label .label-content > div { gap: 1.5mm; }
+    .print-label img { width: 18mm; height: 18mm; image-rendering: pixelated; }
+    .print-label small { display: block; font-size: 7px; font-weight: 700; color: #000; }
   `;
 
   if (layout === 'thermal-reference') {

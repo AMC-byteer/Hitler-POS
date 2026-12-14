@@ -921,7 +921,12 @@ function App() {
           .filter((p) => selected.includes(p.id))
           .map(async (p) => [
             p.id,
-            await QRCode.toDataURL(p.sku, { width: 220, margin: 1 }),
+            await QRCode.toDataURL(p.sku, {
+              scale: 12,
+              margin: 4,
+              errorCorrectionLevel: 'M',
+              color: { dark: '#000000', light: '#ffffff' },
+            }),
           ]),
       ).then((entries) => { if (active) setQrs(Object.fromEntries(entries)); })
         .catch(() => { if (active) { setQrs({}); notify('QR labels could not be generated. Please reopen the preview to retry.'); } })
@@ -1266,9 +1271,9 @@ function App() {
         const x = index % 2 === 0 ? 0 : 52;
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
-        pdf.text(db.settings.name.slice(0, 27), x + 25, 9, { align: 'center' });
-        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 2, 9, 15, 15);
-        pdf.setFont('helvetica', 'normal');
+        pdf.text(db.settings.name.slice(0, 27), x + 34, 8, { align: 'center' });
+        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 1.5, 6, 18, 18);
+        pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(7);
         pdf.text(pdf.splitTextToSize(p.name, 24).slice(0, 2), x + 20, 12);
         pdf.text([p.size, p.color].filter(Boolean).join(' ').slice(0, 25), x + 20, 17);
@@ -3079,7 +3084,10 @@ function App() {
                           onClick={async () => {
                             const a = document.createElement('a');
                             a.href = await QRCode.toDataURL(p.sku, {
-                              width: 600,
+                              scale: 12,
+                              margin: 4,
+                              errorCorrectionLevel: 'M',
+                              color: { dark: '#000000', light: '#ffffff' },
                             });
                             a.download = p.sku + '.png';
                             a.click();

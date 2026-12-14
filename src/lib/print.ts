@@ -1,4 +1,4 @@
-export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'a4';
+export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'thermal-reference' | 'a4';
 
 /**
  * Parses a label size string like "50 × 30 mm" into numeric and CSS millimetre values.
@@ -29,6 +29,24 @@ export function buildLabelPrintCss(
 ): string {
   const { width, height, widthMm, minHeightMm } = parseLabelDimensions(labelSize);
   const qrMm = height <= 32 ? 16 : height <= 42 ? 20 : 24;
+
+  if (layout === 'thermal-reference') {
+    return `
+      @page { size: 110mm 25mm; margin: 0; }
+      .labels-print { display: block; width: 110mm; margin: 0; padding: 0; font-size: 0; }
+      .print-label {
+        display: inline-block; vertical-align: top; box-sizing: border-box;
+        width: 39.79mm !important; height: 19.05mm !important; min-height: 19.05mm !important;
+        margin: 3.95mm 0 2mm 4.87mm !important; padding: 1mm !important;
+        border: 0 !important; overflow: hidden; color: #000; background: #fff;
+        font-size: 7px; line-height: 1.1; break-inside: avoid; page-break-inside: avoid;
+      }
+      .print-label:nth-child(even) { margin-left: 10.8mm !important; }
+      .print-label > b { font-size: 8px; margin-bottom: 1px; }
+      .print-label img { width: 12mm; height: 12mm; image-rendering: pixelated; }
+      .print-label small { color: #000; font-size: 6px; }
+    `;
+  }
 
   if (layout === 'thermal-1up') {
     return `

@@ -241,8 +241,8 @@ function App() {
   const [selected, setSelected] = useState<string[]>([]);
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
   const [labelQrLoading, setLabelQrLoading] = useState(false);
-  const [labelSize, setLabelSize] = useState('50 × 30 mm');
-  const [labelLayout, setLabelLayout] = useState<LabelPrintLayout>('thermal-1up');
+  const [labelSize, setLabelSize] = useState('39.79 × 19.05 mm');
+  const [labelLayout, setLabelLayout] = useState<LabelPrintLayout>('thermal-reference');
   const [labelPrice, setLabelPrice] = useState(true);
   const [role, setRole] = useState<Role>(() => {
     try {
@@ -1259,6 +1259,27 @@ function App() {
     );
     if (!labelList.length) return;
     const { jsPDF } = await import('jspdf');
+    if (labelLayout === 'thermal-reference') {
+      const pdf = new jsPDF({ unit: 'mm', orientation: 'landscape', format: [110, 25] });
+      labelList.forEach(({ product: p }, index) => {
+        if (index > 0 && index % 2 === 0) pdf.addPage([110, 25], 'landscape');
+        const x = index % 2 === 0 ? 4.87 : 55.46;
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(6);
+        pdf.text(db.settings.name.slice(0, 27), x + 19.895, 7, { align: 'center' });
+        if (qrs[p.id]) pdf.addImage(qrs[p.id], 'PNG', x + 1, 8, 12, 12);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(5.5);
+        pdf.text(pdf.splitTextToSize(p.name, 24).slice(0, 2), x + 14, 10);
+        pdf.text([p.size, p.color].filter(Boolean).join(' ').slice(0, 25), x + 14, 15);
+        if (labelPrice) pdf.text(`Rs.${p.price}`, x + 14, 18);
+        pdf.setFontSize(5);
+        pdf.text(p.sku.slice(0, 24), x + 14, 21);
+      });
+      pdf.save('QR-Labels-110x25mm-2up.pdf');
+      notify(`Saved ${labelList.length} labels PDF (110×25mm, 2 per row)`);
+      return;
+    }
     const { width, height } = parseLabelDimensions(labelSize);
     const is2Up = labelLayout === 'thermal-2up';
     const pageW = is2Up ? width * 2 + 2 : width;
@@ -2986,6 +3007,7 @@ function App() {
                         value={labelSize}
                         onChange={(e) => setLabelSize(e.target.value)}
                       >
+                        <option>39.79 × 19.05 mm</option>
                         <option>50 × 30 mm</option>
                         <option>70 × 40 mm</option>
                         <option>100 × 50 mm</option>
@@ -4976,6 +4998,7 @@ function App() {
                 value={labelSize}
                 onChange={(e) => setLabelSize(e.target.value)}
               >
+                <option>39.79 × 19.05 mm</option>
                 <option>50 × 25 mm</option>
                 <option>50 × 30 mm</option>
                 <option>70 × 40 mm</option>
@@ -4990,6 +5013,7 @@ function App() {
                   setLabelLayout(e.target.value as LabelPrintLayout)
                 }
               >
+                <option value="thermal-reference">Sample PDF size (110 × 25 mm, 2 per row)</option>
                 <option value="thermal-1up">
                   TVS LP 46 NEO (1 sticker per row)
                 </option>

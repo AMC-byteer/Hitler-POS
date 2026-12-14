@@ -47,6 +47,7 @@ test('buildPrintDocumentHtml wraps printable markup in white paginated print doc
     extraCss: buildInvoicePrintCss('80mm'),
   });
   assert.match(html, /Product QR Labels/);
-  assert.match(html, /size:\s*80mm auto/);
+  assert.match(html, /width:\s*80mm/);
+  assert.match(html, /width:\s*72mm/);
   assert.match(html, /SKU-1/);
 });

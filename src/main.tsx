@@ -220,6 +220,8 @@ function App() {
   const [received, setReceived] = useState('');
   const [split, setSplit] = useState('');
   const [invoice, setInvoice] = useState<Sale | null>(null);
+  const [returnReceipt, setReturnReceipt] = useState<any[] | null>(null);
+  const returnPrintRef = useRef<HTMLDivElement>(null);
   const [waPhoneOverride, setWaPhoneOverride] = useState<string | null>(null);
 
   useEffect(() => {
@@ -3446,6 +3448,7 @@ function App() {
                                   <th>Reason</th>
                                   <th>Method</th>
                                   <th>Refund</th>
+                                  <th>Receipt</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -3491,6 +3494,7 @@ function App() {
                                     <td>
                                       <b>{money(r.refund)}</b>
                                     </td>
+                                    <td><Button variant="outline" onClick={() => setReturnReceipt([r])}><Printer size={14} /> Print</Button></td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -3516,6 +3520,7 @@ function App() {
                                         )}
                                       </b>
                                     </td>
+                                    <td />
                                   </tr>
                                 </tfoot>
                               )}
@@ -3536,6 +3541,7 @@ function App() {
                                   <div className="mobile-record-right">
                                     <b>{money(r.refund)}</b>
                                     <span className="badge">{r.reason}</span>
+                                    <Button variant="outline" onClick={() => setReturnReceipt([r])}><Printer size={14} /> Print receipt</Button>
                                   </div>
                                 </div>
                               </div>
@@ -4210,6 +4216,7 @@ function App() {
                         >
                           <option>58mm</option>
                           <option>80mm</option>
+                          <option value="TVS RP 3230">TVS RP 3230 · 80 mm receipt roll</option>
                           <option>A4</option>
                         </select>
                       </label>
@@ -5588,6 +5595,7 @@ function App() {
                       ? `Exchange recorded (${returnEntries.length} items). Difference due: ${money(exchangeDiff)}`
                       : `Return recorded for ${returnEntries.length} ${returnEntries.length === 1 ? 'item' : 'items'} (${totalReturnedQty} pcs) · Refund: ${money(totalRefund)}`,
                   );
+                  setReturnReceipt(returnEntries);
                 }
                 setModal('');
                 if (modal !== 'return') notify('Saved successfully');
@@ -5706,6 +5714,42 @@ function App() {
         </Modal>
       )}
 
+      {returnReceipt && returnReceipt.length > 0 && (
+        <Modal title="Sales return receipt" onClose={() => setReturnReceipt(null)}>
+          <div ref={returnPrintRef}>
+            <article className="invoice" style={{ maxWidth: db.settings.printer === 'A4' ? '100%' : db.settings.printer === '58mm' ? '48mm' : '72mm' }}>
+              <div className="invoice-brand">
+                <h2>{db.settings.name}</h2>
+                <small>{db.settings.address}<br />{db.settings.phone}</small>
+              </div>
+              <hr />
+              <h4>{returnReceipt.some((r) => r.exchange) ? 'RETURN / EXCHANGE RECEIPT' : 'SALES RETURN RECEIPT'}</h4>
+              <p className="receipt-meta">Original invoice: <b>{returnReceipt[0].invoice}</b><br />
+                {new Date(returnReceipt[0].date).toLocaleString('en-IN')}<br />
+                Customer: {db.sales.find((s) => s.id === returnReceipt[0].invoice)?.customer || 'Walk-in customer'}</p>
+              {returnReceipt.map((r) => (
+                <div className="invoice-item" key={r.id}>
+                  <b>{r.product}</b><small>{r.sku}</small>
+                  <div className="summary-line"><span>Returned qty: {r.qty}</span><b>{money(r.refund)}</b></div>
+                  <small>Reason: {r.reason || 'Return'}<br />Method: {r.method || 'Cash'}</small>
+                  {r.exchange && <small>Exchanged for: {r.exchange}</small>}
+                  <small>Return ref: {r.id}</small>
+                </div>
+              ))}
+              <hr />
+              <div className="summary-line grand"><b>{returnReceipt.some((r) => r.exchange) ? 'Return value' : 'Refund total'}</b>
+                <strong>{money(returnReceipt.reduce((sum, r) => sum + (Number(r.refund) || 0), 0))}</strong></div>
+              {returnReceipt.filter((r) => r.exchange).map((r) => (
+                <div className="summary-line" key={r.id}><span>{r.difference >= 0 ? 'Exchange balance due' : 'Exchange refund due'}</span><b>{money(Math.abs(r.difference || 0))}</b></div>
+              ))}
+              <small className="receipt-footer">Please retain this return receipt.<br />Thank you for shopping with us.</small>
+            </article>
+          </div>
+          <div className="invoice-actions">
+            <Button onClick={() => printElement(returnPrintRef.current, { title: 'Sales return receipt', extraCss: buildInvoicePrintCss(db.settings.printer) })}><Printer size={16} /> Print return receipt</Button>
+          </div>
+        </Modal>
+      )}
       {faceModalEl}
     </div>
   );
@@ -5717,7 +5761,7 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
     <article
       className="invoice"
       style={{
-        maxWidth: db.settings.printer === 'A4' ? '100%' : db.settings.printer,
+        maxWidth: db.settings.printer === 'A4' ? '100%' : db.settings.printer === '58mm' ? '48mm' : '72mm',
       }}
     >
       <div className="invoice-brand">

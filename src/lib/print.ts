@@ -165,10 +165,25 @@ export function buildInvoicePrintCss(printer: string): string {
       .invoice { width: 100%; max-width: 180mm; }
     `;
   }
-  const widthMm = printer === '58mm' ? '58mm' : '80mm';
+  const widthMm = printer === '58mm' ? '48mm' : '72mm';
   return `
-    @page { size: ${widthMm} auto; margin: 2mm; }
-    .invoice { width: ${widthMm}; max-width: ${widthMm}; margin: 0 auto; }
+    @page { margin: 0; }
+    html, body { width: ${printer === '58mm' ? '58mm' : '80mm'}; }
+    .invoice { box-sizing: border-box; width: ${widthMm}; max-width: ${widthMm};
+      margin: 0 auto; padding: 3mm 0 5mm; font-family: Arial, sans-serif;
+      font-size: 11px; font-weight: 500; overflow-wrap: anywhere; color: #000; }
+    .invoice h2 { font-size: 20px; }
+    .invoice small, .invoice p { color: #000; }
+    .invoice hr { margin: 2mm 0; border-top-color: #000; }
+    .invoice .invoice-item { margin: 2mm 0; }
+    .invoice .summary-line { gap: 2mm; margin: 1.5mm 0; color: #000; }
+    .invoice .summary-line > :last-child { flex-shrink: 0; text-align: right; }
+    .invoice .invoice-3col-head, .invoice .invoice-3col-row {
+      grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm; font-size: 9px; }
+    .invoice .summary-line.grand { padding-top: 2mm; }
+    .invoice .summary-line.grand strong { font-size: 18px; }
+    .invoice .receipt-meta { margin: 1mm 0; font-size: 10px; }
+    .invoice .receipt-footer { display: block; text-align: center; margin-top: 3mm; }
   `;
 }
 

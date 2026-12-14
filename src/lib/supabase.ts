@@ -87,7 +87,7 @@ export const supabaseMappers = {
       row.max_discount === null || row.max_discount === undefined
         ? undefined
         : Number(row.max_discount),
-    gst: Number(row.gst ?? 5),
+    gst: Number(row.gst ?? 0),
     stock: Number(row.stock ?? 0),
     min: Number(row.min ?? 5),
     sku: String(row.sku ?? ''),
@@ -161,8 +161,8 @@ export const supabaseMappers = {
     phone: String(row.phone ?? ''),
     gstin: String(row.gstin ?? ''),
     prefix: String(row.prefix ?? 'INV'),
-    gst: Number(row.gst ?? 5),
-    inclusive: Boolean(row.inclusive ?? false),
+    gst: Number(row.gst ?? 0),
+    inclusive: Boolean(row.inclusive ?? true),
     upi: String(row.upi ?? ''),
     accent: String(row.accent ?? '#059669'),
     theme: String(row.theme ?? 'light'),
@@ -732,7 +732,7 @@ export async function loadStoreFromSupabase(
             price: unitPrice,
             mrp: unitMrp,
             cost: Number(it.unit_cost ?? 0),
-            gst: Number(it.gst ?? 5),
+            gst: Number(it.gst ?? 0),
             stock: 0,
             min: 0,
             sku: String(it.sku ?? ''),

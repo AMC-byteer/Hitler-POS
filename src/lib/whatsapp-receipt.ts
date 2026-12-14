@@ -96,7 +96,6 @@ export function buildWhatsAppReceiptText(
     `1. Total MRP: ${formatInr(mrp)}`,
     `2. Total Discount: -${formatInr(discount)}`,
     `3. After Discount: ${formatInr(afterDiscount)}`,
-    tax > 0 ? `CGST + SGST: ₹${tax.toFixed(2)}` : '',
     `*Grand Total: ${formatInr(payable)}*`,
     `Payment: ${sale.payment}`,
     settings.policy ? `\n${settings.policy}` : '',

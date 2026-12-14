@@ -142,9 +142,7 @@ export function RecordForm({
     const firstGroup = groupProductsByName(db.products)[0];
     return String(firstGroup?.variants[0]?.cost ?? 0);
   });
-  const [purchaseTax, setPurchaseTax] = useState<string>(() =>
-    String(db.settings.gst ?? 0),
-  );
+  const [purchaseTax, setPurchaseTax] = useState<string>('0');
   const [purchaseError, setPurchaseError] = useState('');
   const [printPurchaseLabels, setPrintPurchaseLabels] = useState(true);
   const [purchaseDrafts, setPurchaseDrafts] = useState<PurchaseDraft[]>([]);
@@ -166,7 +164,7 @@ export function RecordForm({
     const group = purchaseGroups.find(group => group.key === key);
     setPurchaseQtyById(saved ? { ...saved.quantities } : {});
     setPurchaseUnitPrice(String(saved?.price ?? group?.variants[0]?.cost ?? 0));
-    setPurchaseTax(String(saved?.tax ?? db.settings.gst ?? 0));
+    setPurchaseTax(String(saved?.tax ?? 0));
     setPurchaseError('');
   }
 
@@ -284,8 +282,7 @@ export function RecordForm({
           data.brand = String(data.brand ?? '').trim();
           data.color = String(data.color ?? '').trim();
           data.supplier = String(data.supplier ?? '').trim();
-          const rawGst = String(data.gst ?? '').trim();
-          data.gst = rawGst === '' ? 0 : Math.max(0, Number(rawGst));
+          data.gst = 0;
           const rawMax = String(data.maxDiscount ?? '').trim();
           data.maxDiscount =
             rawMax === ''
@@ -458,14 +455,6 @@ export function RecordForm({
               false,
               'Max discount allow amount (e.g. 150)',
             )}
-            {field(
-              'gst',
-              'GST (%) (optional)',
-              'number',
-              '',
-              false,
-              `Optional (default 0%)`,
-            )}
             {field('min', 'Minimum stock', 'number', 5)}
             {canMultiSize && (
               <div className="multi-size-box">
@@ -627,7 +616,6 @@ export function RecordForm({
             {field('phone', 'Mobile number', 'tel')}
             {field('company', 'Company')}
             {field('address', 'Address', 'text', '', false)}
-            {field('gstin', 'GSTIN', 'text', '', false)}
           </>
         )}
         {kind === 'staff' && (
@@ -1135,7 +1123,7 @@ export function RecordForm({
                 <div className="info-note" style={{ gridColumn: '1 / -1' }}>
                   Selected Products: <b>{selLines.length}</b> · Total Return
                   Qty: <b>{totalRetQty} pcs</b>. Refund uses original paid total
-                  with proportional discounts and GST.
+                  with proportional discounts.
                 </div>
               );
             })()}

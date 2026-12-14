@@ -521,12 +521,16 @@ function App() {
     setCategory('All products');
   }, [page]);
 
-  const raw = totals(cart, 0, db.settings.inclusive);
+  const noGstCart = cart.map((l) => ({
+    ...l,
+    product: { ...l.product, gst: 0 },
+  }));
+  const raw = totals(noGstCart, 0, true);
   const billDiscount =
     discountType === '%'
       ? (raw.net * Math.min(discount, 100)) / 100
       : discount;
-  const total = totals(cart, billDiscount, db.settings.inclusive);
+  const total = totals(noGstCart, billDiscount, true);
   const count = cart.reduce((s, l) => s + l.qty, 0);
   const cartForLimit = cart.map((l) => ({
     ...l,
@@ -1199,7 +1203,7 @@ function App() {
     const amt = saleAmounts(s);
     line(db.settings.name, 16);
     line(db.settings.address, 8);
-    line(db.settings.phone + ' | GSTIN ' + db.settings.gstin, 8);
+    line(db.settings.phone, 8);
     line(s.id);
     line(new Date(s.date).toLocaleString('en-IN') + ' | ' + s.cashier, 8);
     line('Customer: ' + s.customer, 8);
@@ -1207,14 +1211,13 @@ function App() {
       const la = lineAmounts(l);
       line(`${l.product.name} (${l.product.size}, ${l.product.color}) x${l.qty}`, 8);
       line(
-        `MRP: INR ${la.mrp} | Disc: INR ${la.discount} | After Disc: INR ${la.afterDiscount} | GST ${l.product.gst}%`,
+        `MRP: INR ${la.mrp} | Disc: INR ${la.discount} | After Disc: INR ${la.afterDiscount}`,
         8,
       );
     });
     line(`1. Total MRP: INR ${amt.mrp}`);
     line(`2. Total Discount: - INR ${amt.discount}`);
     line(`3. After Discount Sale Amount: INR ${amt.afterDiscount}`);
-    line(`CGST / SGST: INR ${(amt.tax / 2).toFixed(2)} each`);
     line(`TOTAL PAYABLE: INR ${amt.payable}`, 14);
     line(s.payment);
     line(db.settings.policy, 8);
@@ -1809,10 +1812,6 @@ function App() {
         <div className="summary-line">
           <b>3. After discount sale amount</b>
           <b className="green">{money(total.afterDiscount)}</b>
-        </div>
-        <div className="summary-line">
-          <span>GST {db.settings.inclusive ? '(included)' : ''}</span>
-          <span>{money(total.tax)}</span>
         </div>
         <div className="summary-line grand">
           <b>Total payable</b>
@@ -2589,10 +2588,6 @@ function App() {
                     </div>
                     <div className="catalog-meta">
                       <span>{filtered.length} pieces in the collection</span>
-                      <span>
-                        Prices {db.settings.inclusive ? 'include' : 'exclude'}{' '}
-                        GST
-                      </span>
                     </div>
                     <div className="product-grid">
                       {groupProductsByName(filtered).map((g) => {
@@ -2828,7 +2823,7 @@ function App() {
                         cost: sample.cost,
                         mrp: sample.mrp,
                         maxDiscount: sample.maxDiscount,
-                        gst: sample.gst,
+                        gst: 0,
                         min: sample.min,
                         hsn: sample.hsn,
                         supplier: sample.supplier,
@@ -3766,7 +3761,7 @@ function App() {
                       'Estimated net profit',
                       money(profit - expense - refunds),
                       Wallet,
-                      `GST ${money(sales.reduce((a, s) => a + s.tax, 0))}`,
+                      `${sales.length} invoices`,
                       'blue',
                     )}
                   </div>
@@ -4001,7 +3996,6 @@ function App() {
                           ['name', 'Shop name'],
                           ['address', 'Shop address'],
                           ['phone', 'Phone number'],
-                          ['gstin', 'GSTIN'],
                           ['prefix', 'Invoice prefix'],
                           ['upi', 'UPI ID'],
                           ['policy', 'Return policy'],
@@ -4033,27 +4027,6 @@ function App() {
                             mutate((s) => ({
                               ...s,
                               sequence: Math.max(1, Number(e.target.value)),
-                            }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        Default GST rate (%)
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={db.settings.gst}
-                          onChange={(e) =>
-                            mutate((s) => ({
-                              ...s,
-                              settings: {
-                                ...s.settings,
-                                gst: Math.max(
-                                  0,
-                                  Math.min(100, Number(e.target.value)),
-                                ),
-                              },
                             }))
                           }
                         />
@@ -4133,22 +4106,6 @@ function App() {
                             }
                           }}
                         />
-                      </label>
-                      <label className="check-label">
-                        <input
-                          type="checkbox"
-                          checked={db.settings.inclusive}
-                          onChange={(e) =>
-                            mutate((s) => ({
-                              ...s,
-                              settings: {
-                                ...s.settings,
-                                inclusive: e.target.checked,
-                              },
-                            }))
-                          }
-                        />{' '}
-                        Prices include GST
                       </label>
                     </div>
                     <Button type="submit">
@@ -4622,31 +4579,6 @@ function App() {
               <div className="summary-line">
                 <span>3. After discount sale amount</span>
                 <b className="green">{money(total.afterDiscount)}</b>
-              </div>
-              <div className="summary-line">
-                <span>Taxable amount</span>
-                <b>
-                  {money(
-                    db.settings.inclusive
-                      ? total.net - total.tax
-                      : total.net,
-                  )}
-                </b>
-              </div>
-              <div className="summary-line">
-                <span>CGST / SGST</span>
-                <b>
-                  {(total.tax / 2).toFixed(2)} / {(total.tax / 2).toFixed(2)}
-                </b>
-              </div>
-              <div className="summary-line">
-                <span>Round-off</span>
-                <b>
-                  {(
-                    total.total -
-                    (db.settings.inclusive ? total.net : total.net + total.tax)
-                  ).toFixed(2)}
-                </b>
               </div>
               <div className="summary-line grand">
                 <b>Grand total</b>
@@ -5353,9 +5285,9 @@ function App() {
                   );
                   const repTotals = replacement
                     ? totals(
-                        [{ product: replacement, qty: 1, discount: 0 }],
+                        [{ product: { ...replacement, gst: 0 }, qty: 1, discount: 0 }],
                         0,
-                        db.settings.inclusive,
+                        true,
                       )
                     : null;
                   const exchangeDiff =
@@ -5563,8 +5495,6 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
           {db.settings.address}
           <br />
           {db.settings.phone}
-          <br />
-          GSTIN: {db.settings.gstin}
         </small>
       </div>
       <hr />
@@ -5596,7 +5526,7 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
               {l.product.name} × {l.qty}
             </b>
             <small>
-              {l.product.size} · {l.product.color} · GST {l.product.gst}%
+              {[l.product.size, l.product.color].filter(Boolean).join(' · ')}
             </small>
             <div className="invoice-3col-row">
               <span>{l.qty} pcs</span>
@@ -5619,14 +5549,6 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
       <div className="summary-line">
         <b>3. Discount after sale amount</b>
         <b className="green">{money(amt.afterDiscount)}</b>
-      </div>
-      <div className="summary-line">
-        <span>CGST</span>
-        <span>₹{(amt.tax / 2).toFixed(2)}</span>
-      </div>
-      <div className="summary-line">
-        <span>SGST</span>
-        <span>₹{(amt.tax / 2).toFixed(2)}</span>
       </div>
       <div className="summary-line grand">
         <b>Grand total</b>

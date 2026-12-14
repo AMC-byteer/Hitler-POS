@@ -30,12 +30,15 @@ export function buildLabelPrintCss(
   const { width, height, widthMm, minHeightMm } = parseLabelDimensions(labelSize);
   const qrMm = height <= 32 ? 16 : height <= 42 ? 20 : 24;
   if (layout === 'thermal-horizontal') return `
-    @page { size: 50mm 25mm; margin: 0; }
-    .labels-print { display: block; width: 50mm; margin: 0; padding: 0; }
+    @page { size: 102mm 25mm; margin: 0; }
+    .labels-print { display: block; width: 102mm; margin: 0; padding: 0; }
+    .label-print-row { display: flex; gap: 2mm; width: 102mm; height: 25mm;
+      break-inside: avoid; break-after: page; page-break-after: always; }
+    .label-print-row:last-child { break-after: auto; page-break-after: auto; }
     .print-label { position: relative; display: block; box-sizing: border-box;
       width: 50mm !important; height: 25mm !important; min-height: 25mm !important;
       margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden;
-      break-inside: avoid; break-after: page; page-break-after: always; }
+      flex: 0 0 50mm; break-inside: avoid; break-after: auto; page-break-after: auto; }
     .print-label:last-child { break-after: auto; page-break-after: auto; }
     .label-content { position: absolute; left: 0; top: 0; box-sizing: border-box;
       width: 50mm; height: 25mm; padding: 1.5mm;

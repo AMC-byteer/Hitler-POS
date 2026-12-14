@@ -1260,10 +1260,10 @@ function App() {
     if (!labelList.length) return;
     const { jsPDF } = await import('jspdf');
     if (labelLayout === 'thermal-horizontal') {
-      const pdf = new jsPDF({ unit: 'mm', orientation: 'landscape', format: [50, 25] });
+      const pdf = new jsPDF({ unit: 'mm', orientation: 'landscape', format: [102, 25] });
       labelList.forEach(({ product: p }, index) => {
-        if (index > 0) pdf.addPage([50, 25], 'landscape');
-        const x = 0;
+        if (index > 0 && index % 2 === 0) pdf.addPage([102, 25], 'landscape');
+        const x = index % 2 === 0 ? 0 : 52;
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
         pdf.text(db.settings.name.slice(0, 27), x + 25, 7, { align: 'center' });
@@ -1276,8 +1276,8 @@ function App() {
         pdf.setFontSize(5);
         pdf.text(p.sku.slice(0, 24), x + 20, 21);
       });
-      pdf.save('QR-Labels-50x25mm-horizontal.pdf');
-      notify(`Saved ${labelList.length} labels PDF (50×25mm, horizontal)`);
+      pdf.save('QR-Labels-50x25mm-2up.pdf');
+      notify(`Saved ${labelList.length} labels PDF (50×25mm, 2 stickers per row)`);
       return;
     }
     const { width, height } = parseLabelDimensions(labelSize);
@@ -5013,7 +5013,7 @@ function App() {
                   setLabelLayout(e.target.value as LabelPrintLayout)
                 }
               >
-                <option value="thermal-horizontal">50 × 25 mm · Horizontal (1 label per page)</option><option value="thermal-reference">Sample PDF size (110 × 25 mm, 2 per row)</option>
+                <option value="thermal-horizontal">50 × 25 mm · Horizontal (2 stickers per row)</option><option value="thermal-reference">Sample PDF size (110 × 25 mm, 2 per row)</option>
                 <option value="thermal-1up">
                   TVS LP 46 NEO (1 sticker per row)
                 </option>
@@ -5047,7 +5047,7 @@ function App() {
           <div className="labels-print" ref={labelsPrintRef}>
             {(() => {
               const { widthMm, minHeightMm } = parseLabelDimensions(labelSize);
-              return expandLabelCopies(
+              const labels = expandLabelCopies(
                 db.products.filter((p) => selected.includes(p.id)),
                 purchaseLabelBatch ??
                   Object.fromEntries(selected.map((id) => [id, 1])),
@@ -5075,6 +5075,11 @@ function App() {
                   </div>
                 </div>
               ));
+              return labelLayout === 'thermal-horizontal'
+                ? Array.from({ length: Math.ceil(labels.length / 2) }, (_, row) => (
+                    <div className="label-print-row" key={row}>{labels.slice(row * 2, row * 2 + 2)}</div>
+                  ))
+                : labels;
             })()}
           </div>
           <div className="label-print-actions">

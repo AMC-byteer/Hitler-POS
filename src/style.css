@@ -508,3 +508,4 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 .label-print-actions .btn{width:100%;min-height:44px}
 
 .label-content{display:contents}.print-label>.label-content{display:contents}.label-content>div{display:flex;align-items:center;gap:8px}.label-content>b{display:block;text-align:center}
+.label-print-row{display:flex;gap:2mm;flex-wrap:nowrap}

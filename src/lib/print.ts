@@ -1,4 +1,4 @@
-export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'thermal-reference' | 'thermal-90' | 'a4';
+export type LabelPrintLayout = 'thermal-1up' | 'thermal-2up' | 'thermal-reference' | 'thermal-horizontal' | 'a4';
 
 /**
  * Parses a label size string like "50 × 30 mm" into numeric and CSS millimetre values.
@@ -29,17 +29,17 @@ export function buildLabelPrintCss(
 ): string {
   const { width, height, widthMm, minHeightMm } = parseLabelDimensions(labelSize);
   const qrMm = height <= 32 ? 16 : height <= 42 ? 20 : 24;
-  if (layout === 'thermal-90') return `
-    @page { size: 25mm 50mm; margin: 0; }
-    .labels-print { display: block; width: 25mm; margin: 0; padding: 0; }
+  if (layout === 'thermal-horizontal') return `
+    @page { size: 50mm 25mm; margin: 0; }
+    .labels-print { display: block; width: 50mm; margin: 0; padding: 0; }
     .print-label { position: relative; display: block; box-sizing: border-box;
-      width: 25mm !important; height: 50mm !important; min-height: 50mm !important;
+      width: 50mm !important; height: 25mm !important; min-height: 25mm !important;
       margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden;
       break-inside: avoid; break-after: page; page-break-after: always; }
     .print-label:last-child { break-after: auto; page-break-after: auto; }
     .label-content { position: absolute; left: 0; top: 0; box-sizing: border-box;
       width: 50mm; height: 25mm; padding: 1.5mm;
-      transform: rotate(90deg) translateY(-100%); transform-origin: top left;
+      transform: none; display: block;
       color: #000; background: white; font-size: 9px; line-height: 1.15; }
     .label-content > b { display: block; text-align: center; font-size: 10px; }
     .label-content > div { display: flex; gap: 2mm; align-items: center; }

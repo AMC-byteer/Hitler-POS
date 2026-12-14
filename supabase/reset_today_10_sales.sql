@@ -37,6 +37,15 @@ begin
   where owner_id = v_owner_id
     and (reason like 'INV-%' or reason like 'Return %' or reason like 'Exchange %');
 
+  -- Remove legacy seeded demo staff profiles & demo attendance sessions
+  delete from public.attendance_sessions
+  where owner_id = v_owner_id
+    and staff_id in ('st-001', 'st-002', 'st-003');
+
+  delete from public.staff_members
+  where owner_id = v_owner_id
+    and id in ('st-001', 'st-002', 'st-003');
+
   -- 2. Resolve optional staff & customer IDs (creates 4 mobile customers if missing)
   select id into v_st1 from public.staff_members where owner_id = v_owner_id order by created_at asc limit 1 offset 0;
   select id into v_st2 from public.staff_members where owner_id = v_owner_id order by created_at asc limit 1 offset 1;

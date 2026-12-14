@@ -67,6 +67,14 @@ import {
 import { PurchaseCalendar } from './PurchaseCalendar';
 import { purchaseDateKey, purchaseMatchesRange } from './lib/purchase-calendar';
 
+function isLegacyDemoStaff(s: StaffMember): boolean {
+  return (
+    /^st-00[1-3]$/.test(s.id) &&
+    !isCameraFaceCredential(s.credentialId) &&
+    s.enrolledMode !== 'webauthn'
+  );
+}
+
 export function LoginScreen({
   db,
   onOwnerLogin,
@@ -94,10 +102,6 @@ export function LoginScreen({
     phone: string;
   }) => Promise<void>;
 }) {
-  const isLegacyDemoStaff = (s: StaffMember) =>
-    /^st-00[1-3]$/.test(s.id) &&
-    !isCameraFaceCredential(s.credentialId) &&
-    s.enrolledMode !== 'webauthn';
   const activeStaff = db.staff.filter((s) => s.active && !isLegacyDemoStaff(s));
   const [tab, setTab] = useState<Role>(activeStaff.length ? 'Staff' : 'Owner');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -1006,6 +1010,7 @@ export function StaffAttendanceView({
   nowMs,
   onAddStaff,
   onEditStaff,
+  onDeleteStaff,
   onResetFace,
   onFaceCheckIn,
   onCheckOut,
@@ -1017,6 +1022,7 @@ export function StaffAttendanceView({
   nowMs: number;
   onAddStaff: () => void;
   onEditStaff: (s: StaffMember) => void;
+  onDeleteStaff?: (s: StaffMember) => void;
   onResetFace: (s: StaffMember) => void;
   onFaceCheckIn: (s: StaffMember, source: 'face-id' | 're-checkin') => Promise<void>;
   onCheckOut: (staffId: string) => void;
@@ -1025,13 +1031,20 @@ export function StaffAttendanceView({
   const [staffFilter, setStaffFilter] = useState('All staff');
   const [busy, setBusy] = useState(false);
 
-  const visibleSessions = db.attendance.filter((a) =>
-    isOwner
-      ? staffFilter === 'All staff' || a.staffId === staffFilter
-      : a.staffId === currentStaff?.id,
+  const visibleStaff = db.staff.filter((s) => !isLegacyDemoStaff(s));
+  const hiddenDemoIds = new Set(
+    db.staff.filter(isLegacyDemoStaff).map((s) => s.id),
   );
 
-  const activeCount = db.staff.filter(
+  const visibleSessions = db.attendance.filter((a) =>
+    hiddenDemoIds.has(a.staffId)
+      ? false
+      : isOwner
+        ? staffFilter === 'All staff' || a.staffId === staffFilter
+        : a.staffId === currentStaff?.id,
+  );
+
+  const activeCount = visibleStaff.filter(
     (s) => !!activeAttendanceForStaff(db.attendance, s.id, nowMs),
   ).length;
 
@@ -1149,9 +1162,9 @@ export function StaffAttendanceView({
                 <span>Staff members</span>
                 <Users size={17} />
               </div>
-              <strong>{String(db.staff.length).padStart(2, '0')}</strong>
+              <strong>{String(visibleStaff.length).padStart(2, '0')}</strong>
               <small className="muted">
-                {db.staff.filter((s) => s.active).length} active accounts
+                {visibleStaff.filter((s) => s.active).length} active accounts
               </small>
             </div>
             <div className="kpi card">
@@ -1170,7 +1183,7 @@ export function StaffAttendanceView({
                 <ScanFace size={17} />
               </div>
               <strong>
-                {String(db.staff.filter((s) => s.faceEnrolled).length).padStart(
+                {String(visibleStaff.filter((s) => s.faceEnrolled).length).padStart(
                   2,
                   '0',
                 )}
@@ -1215,7 +1228,7 @@ export function StaffAttendanceView({
                   </tr>
                 </thead>
                 <tbody>
-                  {db.staff.map((s) => {
+                  {visibleStaff.map((s) => {
                     const active = activeAttendanceForStaff(
                       db.attendance,
                       s.id,
@@ -1275,16 +1288,33 @@ export function StaffAttendanceView({
                                 Reset Face ID
                               </Button>
                             )}
+                            {onDeleteStaff && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                aria-label={`Delete ${s.name}`}
+                                onClick={() => onDeleteStaff(s)}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
                     );
                   })}
+                  {!visibleStaff.length && (
+                    <tr>
+                      <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                        No staff members enrolled yet. Click <b>+ Add staff</b> or use <b>Face ID Sign Up</b> to enroll with live camera.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
             <div className="mobile-cards-only">
-              {db.staff.map((s) => {
+              {visibleStaff.map((s) => {
                 const active = activeAttendanceForStaff(
                   db.attendance,
                   s.id,
@@ -1328,10 +1358,25 @@ export function StaffAttendanceView({
                           Reset Face ID
                         </Button>
                       )}
+                      {onDeleteStaff && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete ${s.name}`}
+                          onClick={() => onDeleteStaff(s)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
               })}
+              {!visibleStaff.length && (
+                <div className="empty">
+                  No staff members enrolled yet. Add staff or use Face ID Sign Up.
+                </div>
+              )}
             </div>
           </section>
         </>
@@ -1354,7 +1399,7 @@ export function StaffAttendanceView({
                 onChange={(e) => setStaffFilter(e.target.value)}
               >
                 <option value="All staff">All staff</option>
-                {db.staff.map((s) => (
+                {visibleStaff.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
@@ -2424,7 +2469,9 @@ export function ProfileSection({
     .join('')
     .toUpperCase();
 
-  const activeStaffList = db.staff.filter((s) => s.active);
+  const activeStaffList = db.staff.filter(
+    (s) => s.active && !isLegacyDemoStaff(s),
+  );
   const onShiftCount = activeStaffList.filter((s) =>
     Boolean(activeAttendanceForStaff(db.attendance, s.id, nowMs)),
   ).length;

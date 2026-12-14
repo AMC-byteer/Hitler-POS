@@ -3819,6 +3819,24 @@ function App() {
                   nowMs={nowMs}
                   onAddStaff={() => openForm('staff')}
                   onEditStaff={(s) => openForm('staff', s)}
+                  onDeleteStaff={(st) =>
+                    setConfirmDialog({
+                      title: `Remove ${st.name}?`,
+                      message: `Remove staff member ${st.name} (${st.code}) from Staff & Attendance?`,
+                      tone: 'danger',
+                      confirmLabel: 'Remove staff',
+                      onConfirm: () => {
+                        mutate((s) => ({
+                          ...s,
+                          staff: s.staff.filter((x) => x.id !== st.id),
+                          attendance: s.attendance.filter(
+                            (a) => a.staffId !== st.id,
+                          ),
+                        }));
+                        notify(`${st.name} removed`);
+                      },
+                    })
+                  }
                   onResetFace={(st) => {
                     mutate((s) => ({
                       ...s,

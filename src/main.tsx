@@ -123,6 +123,13 @@ import {
   buildWhatsAppSendUrl,
   resolveSalePhone,
 } from './lib/whatsapp-receipt';
+import {
+  buildInvoicePrintCss,
+  buildLabelPrintCss,
+  parseLabelDimensions,
+  printElement,
+  type LabelPrintLayout,
+} from './lib/print';
 import './style.css';
 import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
 
@@ -235,6 +242,7 @@ function App() {
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
   const [labelQrLoading, setLabelQrLoading] = useState(false);
   const [labelSize, setLabelSize] = useState('50 × 30 mm');
+  const [labelLayout, setLabelLayout] = useState<LabelPrintLayout>('thermal-1up');
   const [labelPrice, setLabelPrice] = useState(true);
   const [role, setRole] = useState<Role>(() => {
     try {
@@ -290,6 +298,8 @@ function App() {
   const scanControl = useRef<any>(null);
   const cameraIndex = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
+  const labelsPrintRef = useRef<HTMLDivElement>(null);
+  const invoicePrintRef = useRef<HTMLDivElement>(null);
   const checkoutLock = useRef(false);
   const cloudSession = useRef(new CloudSession());
   const lastCloudSnapshot = useRef('');
@@ -836,7 +846,24 @@ function App() {
         if (e.key === 'F4') setModal('scanner');
         if (e.key === 'F6') hold();
         if (e.key === 'F8') checkout();
-        if (e.key === 'F9') window.print();
+        if (e.key === 'F9') {
+          if (modal === 'labels' && labelsPrintRef.current) {
+            printElement(labelsPrintRef.current, {
+              title: 'Product QR Labels',
+              extraCss: buildLabelPrintCss(labelSize, labelLayout),
+            });
+          } else if (
+            (modal === 'success' || modal === 'invoice') &&
+            invoicePrintRef.current
+          ) {
+            printElement(invoicePrintRef.current, {
+              title: invoice?.id || 'Invoice',
+              extraCss: buildInvoicePrintCss(db.settings.printer),
+            });
+          } else {
+            window.print();
+          }
+        }
       }
     };
     window.addEventListener('keydown', handler);
@@ -1223,6 +1250,76 @@ function App() {
     line(db.settings.policy, 8);
     line('Thank you for shopping with us!', 8);
     doc.save(`${s.id}.pdf`);
+  }
+
+  async function exportLabelsPDF() {
+    const labelList = expandLabelCopies(
+      db.products.filter((p) => selected.includes(p.id)),
+      purchaseLabelBatch ?? Object.fromEntries(selected.map((id) => [id, 1])),
+    );
+    if (!labelList.length) return;
+    const { jsPDF } = await import('jspdf');
+    const { width, height } = parseLabelDimensions(labelSize);
+    const is2Up = labelLayout === 'thermal-2up';
+    const pageW = is2Up ? width * 2 + 2 : width;
+    const doc = new jsPDF({
+      unit: 'mm',
+      orientation: pageW >= height ? 'landscape' : 'portrait',
+      format: [pageW, height],
+    });
+    const qrMm = height <= 32 ? 15 : height <= 42 ? 19 : 22;
+
+    const drawLabelAt = (p: Product, ox: number) => {
+      doc.setFontSize(7.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text(db.settings.name.slice(0, 24), ox + width / 2, 3.6, {
+        align: 'center',
+      });
+      const qrData = qrs[p.id];
+      if (qrData) {
+        doc.addImage(qrData, 'PNG', ox + 1.8, 5, qrMm, qrMm);
+      }
+      const tx = ox + qrMm + 3;
+      const maxTextW = Math.max(12, width - qrMm - 4.5);
+      doc.setFontSize(6.8);
+      doc.setFont('helvetica', 'normal');
+      const nameLines = doc.splitTextToSize(p.name, maxTextW).slice(0, 2);
+      doc.text(nameLines, tx, 7.2);
+      let ny = 7.2 + nameLines.length * 2.9;
+      doc.setFontSize(6.2);
+      doc.text(
+        [p.size, p.color].filter(Boolean).join(' · ').slice(0, 20),
+        tx,
+        ny,
+      );
+      ny += 3;
+      if (labelPrice) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.text(`Rs.${Math.round(p.price).toLocaleString('en-IN')}`, tx, ny);
+        ny += 3;
+      }
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.8);
+      doc.text(p.sku.slice(0, 22), tx, Math.min(height - 1.5, ny));
+    };
+
+    if (is2Up) {
+      for (let i = 0; i < labelList.length; i += 2) {
+        if (i > 0) doc.addPage([pageW, height], pageW >= height ? 'landscape' : 'portrait');
+        drawLabelAt(labelList[i].product, 0);
+        if (labelList[i + 1]) {
+          drawLabelAt(labelList[i + 1].product, width + 2);
+        }
+      }
+    } else {
+      labelList.forEach(({ product: p }, idx) => {
+        if (idx > 0) doc.addPage([pageW, height], pageW >= height ? 'landscape' : 'portrait');
+        drawLabelAt(p, 0);
+      });
+    }
+    doc.save(`QR-Labels-${width}x${height}mm.pdf`);
+    notify(`Saved ${labelList.length} labels PDF (${width}×${height}mm)`);
   }
 
   function openForm(kind: string, value: any = null) {
@@ -4617,7 +4714,9 @@ function App() {
                 <Check size={30} />
               </div>
             )}
-            <Invoice sale={invoice} db={db} />
+            <div ref={invoicePrintRef}>
+              <Invoice sale={invoice} db={db} />
+            </div>
             {(() => {
               const activeWaPhone =
                 waPhoneOverride !== null
@@ -4638,7 +4737,15 @@ function App() {
                     />
                   </label>
                   <div className="invoice-actions invoice-actions-two">
-                    <Button variant="outline" onClick={() => window.print()}>
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        printElement(invoicePrintRef.current, {
+                          title: invoice.id,
+                          extraCss: buildInvoicePrintCss(db.settings.printer),
+                        })
+                      }
+                    >
                       <Printer size={16} /> Print
                     </Button>
                     <Button
@@ -4855,20 +4962,77 @@ function App() {
           onClose={() => setModal('')}
           wide
         >
-          <p className="muted">{labelSize} · {purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels · Set printer scaling to 100%.</p>
+          <p className="muted">
+            {labelSize} ·{' '}
+            {purchaseLabelBatch
+              ? labelCopyCount(purchaseLabelBatch)
+              : selected.length}{' '}
+            labels · Select <b>TVS LP 46 NEO</b> in print dialog with 100% scale.
+          </p>
           <div className="label-print-controls">
-            <label>Label size<select value={labelSize} onChange={e => setLabelSize(e.target.value)}><option>50 × 30 mm</option><option>70 × 40 mm</option><option>100 × 50 mm</option></select></label>
-            <label className="check-label"><input type="checkbox" checked={labelPrice} onChange={e => setLabelPrice(e.target.checked)}/> Show selling price</label>
+            <label>
+              Label size
+              <select
+                value={labelSize}
+                onChange={(e) => setLabelSize(e.target.value)}
+              >
+                <option>50 × 25 mm</option>
+                <option>50 × 30 mm</option>
+                <option>70 × 40 mm</option>
+                <option>100 × 50 mm</option>
+              </select>
+            </label>
+            <label>
+              Printer roll / paper
+              <select
+                value={labelLayout}
+                onChange={(e) =>
+                  setLabelLayout(e.target.value as LabelPrintLayout)
+                }
+              >
+                <option value="thermal-1up">
+                  TVS LP 46 NEO (1 sticker per row)
+                </option>
+                <option value="thermal-2up">
+                  TVS LP 46 NEO (2-Up dual sticker roll)
+                </option>
+                <option value="a4">A4 Sheet (Multiple per page)</option>
+              </select>
+            </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={labelPrice}
+                onChange={(e) => setLabelPrice(e.target.checked)}
+              />{' '}
+              Show selling price
+            </label>
           </div>
-          {purchaseLabelBatch && <div className="purchase-print-breakdown">{db.products.filter(product => purchaseLabelBatch[product.id]).map(product => <span className="badge" key={product.id}>{product.name} · {product.size || 'Std'} · {product.color} × {purchaseLabelBatch[product.id]}</span>)}</div>}
-          <div className="labels-print">
-            {expandLabelCopies(db.products.filter(p => selected.includes(p.id)), purchaseLabelBatch ?? Object.fromEntries(selected.map(id => [id, 1])))
-              .map(({ product: p, copy }) => (
+          {purchaseLabelBatch && (
+            <div className="purchase-print-breakdown">
+              {db.products
+                .filter((product) => purchaseLabelBatch[product.id])
+                .map((product) => (
+                  <span className="badge" key={product.id}>
+                    {product.name} · {product.size || 'Std'} · {product.color}{' '}
+                    × {purchaseLabelBatch[product.id]}
+                  </span>
+                ))}
+            </div>
+          )}
+          <div className="labels-print" ref={labelsPrintRef}>
+            {(() => {
+              const { widthMm, minHeightMm } = parseLabelDimensions(labelSize);
+              return expandLabelCopies(
+                db.products.filter((p) => selected.includes(p.id)),
+                purchaseLabelBatch ??
+                  Object.fromEntries(selected.map((id) => [id, 1])),
+              ).map(({ product: p, copy }) => (
                 <div
                   className="print-label"
                   style={{
-                    width: labelSize.split(' × ')[0] + 'mm',
-                    minHeight: labelSize.split(' × ')[1],
+                    width: widthMm,
+                    minHeight: minHeightMm,
                   }}
                   key={`${p.id}-${copy}`}
                 >
@@ -4885,11 +5049,40 @@ function App() {
                     </span>
                   </div>
                 </div>
-              ))}
+              ));
+            })()}
           </div>
-          <Button className="full" disabled={labelQrLoading || !selected.length || selected.some(id => !qrs[id])} onClick={() => window.print()}>
-            <Printer size={17} /> {labelQrLoading ? 'Preparing QR labels…' : `Print ${purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels`}
-          </Button>
+          <div className="label-print-actions">
+            <Button
+              disabled={
+                labelQrLoading ||
+                !selected.length ||
+                selected.some((id) => !qrs[id])
+              }
+              onClick={() =>
+                printElement(labelsPrintRef.current, {
+                  title: 'Product QR Labels',
+                  extraCss: buildLabelPrintCss(labelSize, labelLayout),
+                })
+              }
+            >
+              <Printer size={17} />{' '}
+              {labelQrLoading
+                ? 'Preparing QR labels…'
+                : `Print ${purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels`}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={
+                labelQrLoading ||
+                !selected.length ||
+                selected.some((id) => !qrs[id])
+              }
+              onClick={() => void exportLabelsPDF()}
+            >
+              <Download size={16} /> Save PDF
+            </Button>
+          </div>
         </Modal>
       )}
 

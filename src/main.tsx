@@ -90,6 +90,7 @@ import { Button, Modal } from './ui';
 import {
   LoginScreen,
   FaceIdReCheckInGate,
+  FaceIdCameraModal,
   StaffMobileHome,
   StaffAttendanceView,
   ThreePriceReportTables,
@@ -107,6 +108,7 @@ import {
   syncSnapshotToSupabase,
   testSupabaseConnection,
 } from './lib/supabase';
+import { isCameraFaceCredential } from './lib/face-auth';
 import './style.css';
 import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
 
@@ -149,6 +151,45 @@ function App() {
     confirmLabel?: string;
     onConfirm?: () => void;
   } | null>(null);
+  const [facePrompt, setFacePrompt] = useState<{
+    mode: 'enroll' | 'verify';
+    staff: StaffMember;
+    resolve: (res: { credentialId: string; mode: 'demo' }) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
+
+  function promptCameraFaceId(
+    mode: 'enroll' | 'verify',
+    staff: StaffMember,
+  ): Promise<{ credentialId: string; mode: 'demo' }> {
+    return new Promise((resolve, reject) => {
+      setFacePrompt({ mode, staff, resolve, reject });
+    });
+  }
+
+  const faceModalEl = facePrompt ? (
+    <FaceIdCameraModal
+      mode={facePrompt.mode}
+      staff={facePrompt.staff}
+      allStaff={db.staff}
+      onSuccess={(res) => {
+        const p = facePrompt;
+        setFacePrompt(null);
+        p.resolve(res);
+      }}
+      onCancel={() => {
+        const p = facePrompt;
+        setFacePrompt(null);
+        p.reject(
+          new Error(
+            p.mode === 'enroll'
+              ? 'Camera Face ID enrollment was cancelled'
+              : 'Camera Face ID verification was cancelled',
+          ),
+        );
+      }}
+    />
+  ) : null;
   const [cart, setCart] = useState<Line[]>([]);
   const [customer, setCustomer] = useState('Walk-in customer');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -443,14 +484,17 @@ function App() {
     source: 'face-id' | 're-checkin',
   ) {
     let updatedMember = staffMember;
-    if (!staffMember.faceEnrolled) {
-      const enrolled = await enrollStaffFaceId(staffMember);
+    const hasCameraFace = isCameraFaceCredential(staffMember.credentialId);
+    if (!staffMember.faceEnrolled || (!hasCameraFace && staffMember.enrolledMode !== 'webauthn')) {
+      const enrolled = await promptCameraFaceId('enroll', staffMember);
       updatedMember = {
         ...staffMember,
         faceEnrolled: true,
         credentialId: enrolled.credentialId,
         enrolledMode: enrolled.mode,
       };
+    } else if (hasCameraFace) {
+      await promptCameraFaceId('verify', staffMember);
     } else {
       await verifyStaffFaceId(staffMember);
     }
@@ -482,7 +526,7 @@ function App() {
   }
 
   async function handleProfileReEnrollFace(staffMember: StaffMember) {
-    const enrolled = await enrollStaffFaceId(staffMember);
+    const enrolled = await promptCameraFaceId('enroll', staffMember);
     const updated: StaffMember = {
       ...staffMember,
       faceEnrolled: true,
@@ -532,7 +576,7 @@ function App() {
       active: true,
       faceEnrolled: false,
     };
-    const enrolled = await enrollStaffFaceId(draftStaff);
+    const enrolled = await promptCameraFaceId('enroll', draftStaff);
     const enrolledStaff: StaffMember = {
       ...draftStaff,
       faceEnrolled: true,
@@ -1684,76 +1728,79 @@ function App() {
     (isStaff && !currentStaff)
   )
     return (
-      <LoginScreen
-        db={db}
-        onOwnerLogin={(owner, accessToken) => {
-          if (owner) {
+      <>
+        <LoginScreen
+          db={db}
+          onOwnerLogin={(owner, accessToken) => {
+            if (owner) {
+              mutate((s) => ({
+                ...s,
+                owners: s.owners.some((o) => o.id === owner.id)
+                  ? s.owners
+                  : [owner, ...s.owners],
+                settings: owner.storeName
+                  ? { ...s.settings, name: owner.storeName }
+                  : s.settings,
+              }));
+              setActiveOwnerId(owner.id);
+            }
+            if (accessToken) {
+              setSbToken(accessToken);
+            }
+            setRole('Owner');
+            setPage('Dashboard');
+            setLogged(true);
+            notify(`Signed in as ${owner?.name ?? 'Owner'}`);
+          }}
+          onOwnerSignUp={(payload, accessToken) => {
+            const newOwner: OwnerAccount = {
+              id:
+                payload.id ||
+                (typeof crypto !== 'undefined' && crypto.randomUUID
+                  ? crypto.randomUUID()
+                  : `own-${Date.now()}`),
+              name: payload.name,
+              storeName: payload.storeName,
+              email: payload.email,
+              phone: payload.phone,
+              password: payload.password,
+            };
             mutate((s) => ({
               ...s,
-              owners: s.owners.some((o) => o.id === owner.id)
-                ? s.owners
-                : [owner, ...s.owners],
-              settings: owner.storeName
-                ? { ...s.settings, name: owner.storeName }
-                : s.settings,
+              owners: [
+                newOwner,
+                ...s.owners.filter(
+                  (o) =>
+                    o.id !== newOwner.id &&
+                    o.email.toLowerCase() !== newOwner.email.toLowerCase(),
+                ),
+              ],
+              settings: {
+                ...s.settings,
+                name: payload.storeName,
+                phone: payload.phone || s.settings.phone,
+              },
             }));
-            setActiveOwnerId(owner.id);
-          }
-          if (accessToken) {
-            setSbToken(accessToken);
-          }
-          setRole('Owner');
-          setPage('Dashboard');
-          setLogged(true);
-          notify(`Signed in as ${owner?.name ?? 'Owner'}`);
-        }}
-        onOwnerSignUp={(payload, accessToken) => {
-          const newOwner: OwnerAccount = {
-            id:
-              payload.id ||
-              (typeof crypto !== 'undefined' && crypto.randomUUID
-                ? crypto.randomUUID()
-                : `own-${Date.now()}`),
-            name: payload.name,
-            storeName: payload.storeName,
-            email: payload.email,
-            phone: payload.phone,
-            password: payload.password,
-          };
-          mutate((s) => ({
-            ...s,
-            owners: [
-              newOwner,
-              ...s.owners.filter(
-                (o) =>
-                  o.id !== newOwner.id &&
-                  o.email.toLowerCase() !== newOwner.email.toLowerCase(),
-              ),
-            ],
-            settings: {
-              ...s.settings,
-              name: payload.storeName,
-              phone: payload.phone || s.settings.phone,
-            },
-          }));
-          setActiveOwnerId(newOwner.id);
-          if (accessToken) {
-            setSbToken(accessToken);
-          }
-          setRole('Owner');
-          setPage('Dashboard');
-          setLogged(true);
-          notify(`Welcome ${newOwner.name} · Store ${newOwner.storeName} ready`);
-        }}
-        onStaffFaceLogin={async (s) => {
-          await handleFaceIdCheckIn(s, 'face-id');
-          setPage('Dashboard');
-        }}
-        onStaffFaceSignUp={async (payload) => {
-          await handleStaffFaceSignUp(payload);
-          setPage('Dashboard');
-        }}
-      />
+            setActiveOwnerId(newOwner.id);
+            if (accessToken) {
+              setSbToken(accessToken);
+            }
+            setRole('Owner');
+            setPage('Dashboard');
+            setLogged(true);
+            notify(`Welcome ${newOwner.name} · Store ${newOwner.storeName} ready`);
+          }}
+          onStaffFaceLogin={async (s) => {
+            await handleFaceIdCheckIn(s, 'face-id');
+            setPage('Dashboard');
+          }}
+          onStaffFaceSignUp={async (payload) => {
+            await handleStaffFaceSignUp(payload);
+            setPage('Dashboard');
+          }}
+        />
+        {faceModalEl}
+      </>
     );
 
   const visibleBottomNav = isStaff
@@ -5321,6 +5368,8 @@ function App() {
           </div>
         </Modal>
       )}
+
+      {faceModalEl}
     </div>
   );
 }

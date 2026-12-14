@@ -447,6 +447,23 @@ tfoot td{background:var(--soft);border-top:1px solid var(--border);border-bottom
 .kpi-icon.red{background:#fef2f2;color:#dc2626}
 [data-theme=dark] .red{color:#f87171!important}
 [data-theme=dark] .kpi-icon.red{background:#451a1a;color:#f87171}
+.face-cam-modal{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+.face-step-badges{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.face-step-pill{font-size:10.5px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--soft);border:1px solid var(--border);color:var(--muted)}
+.face-step-pill.active{background:#ecfdf5;border-color:var(--accent);color:var(--accent)}
+.face-step-pill.done{background:var(--accent);border-color:var(--accent);color:#fff}
+.face-cam-ring{position:relative;width:220px;height:220px;border-radius:50%;display:grid;place-items:center;background:#0f1d16;overflow:hidden;box-shadow:0 12px 30px #0000001f}
+.face-cam-arc{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);z-index:3;pointer-events:none}
+.face-cam-arc .arc-track{fill:none;stroke:#ffffff22;stroke-width:6}
+.face-cam-arc .arc-fill{fill:none;stroke:var(--accent);stroke-width:6;stroke-linecap:round;transition:stroke-dashoffset .2s ease}
+.face-cam-ring.failed .arc-fill,.face-cam-ring.cam-error .arc-fill{stroke:#dc2626}
+.face-cam-video{width:200px;height:200px;border-radius:50%;object-fit:cover;transform:scaleX(-1);background:#0f1d16}
+.face-oval-guide{position:absolute;width:116px;height:150px;border:2px dashed #ffffff66;border-radius:58% 58% 52% 52%;z-index:2;pointer-events:none}
+.face-cam-overlay{position:absolute;inset:0;display:grid;place-items:center;z-index:4;background:#05966966;color:#fff}
+.face-cam-readout{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:340px}
+.face-cam-status{margin:0;font-size:12.5px;font-weight:600;color:var(--text)}
+.face-cam-actions{display:flex;gap:10px;justify-content:center;width:100%}
+.face-cam-actions .btn{min-height:38px}
 .customer-phone-box{display:flex;align-items:center;gap:8px;padding:6px 10px;margin:0 17px 14px;border:1px solid var(--border);border-radius:8px;background:var(--soft);color:var(--muted)}
 .customer-phone-box.invalid{border-color:#dc2626;background:#fef2f2}
 .customer-phone-box.valid{border-color:var(--accent);background:var(--green-soft)}

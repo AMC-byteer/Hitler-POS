@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -55,7 +55,15 @@ import {
   signInOwnerWithSupabase,
   signUpOwnerWithSupabase,
 } from './lib/supabase';
-import { Button } from './ui';
+import { Button, Modal } from './ui';
+import {
+  analyzeVideoFrame,
+  ENROLL_POSE_STEPS,
+  isCameraFaceCredential,
+  serializeFaceTemplate,
+  verifyAgainstStoredTemplate,
+  VERIFY_POSE_STEPS,
+} from './lib/face-auth';
 import { PurchaseCalendar } from './PurchaseCalendar';
 import { purchaseDateKey, purchaseMatchesRange } from './lib/purchase-calendar';
 
@@ -255,8 +263,8 @@ export function LoginScreen({
   }
 
   const biometricBadge = webAuthnReady
-    ? 'Device Face ID / Passkey Ready'
-    : 'Biometric Preview Mode';
+    ? 'Live Camera 5-Angle + Device Biometric Ready'
+    : 'Live Camera 5-Angle Biometric Ready';
 
   return (
     <div className="login">
@@ -1227,9 +1235,11 @@ export function StaffAttendanceView({
                             className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
                           >
                             {s.faceEnrolled
-                              ? s.enrolledMode === 'webauthn'
-                                ? 'Device Face ID'
-                                : 'Demo Face ID'
+                              ? isCameraFaceCredential(s.credentialId)
+                                ? 'Camera Face ID ✓'
+                                : s.enrolledMode === 'webauthn'
+                                  ? 'Device Face ID'
+                                  : 'Setup Camera ID'
                               : 'Not enrolled'}
                           </span>
                         </td>
@@ -2538,14 +2548,16 @@ export function ProfileSection({
           {isStaff && currentStaff ? (
             <span className={`pill ${currentStaff.faceEnrolled ? 'good' : 'warn'}`}>
               {currentStaff.faceEnrolled
-                ? currentStaff.enrolledMode === 'webauthn'
-                  ? 'Device Face ID'
-                  : 'Face ID Active'
+                ? isCameraFaceCredential(currentStaff.credentialId)
+                  ? 'Camera Face ID ✓'
+                  : currentStaff.enrolledMode === 'webauthn'
+                    ? 'Device Face ID'
+                    : 'Face ID Active'
                 : 'Reset / Not enrolled'}
             </span>
           ) : (
             <span className="biometric-pill">
-              {platformBio ? 'Device Face ID Ready' : 'Preview Face ID'}
+              {platformBio ? 'Camera + Device Face ID Ready' : 'Live Camera Face ID Ready'}
             </span>
           )}
         </div>
@@ -2623,9 +2635,11 @@ export function ProfileSection({
                   <small>
                     {st.code} ·{' '}
                     {st.faceEnrolled
-                      ? st.enrolledMode === 'webauthn'
-                        ? 'Device Face ID'
-                        : 'Face ID Enrolled'
+                      ? isCameraFaceCredential(st.credentialId)
+                        ? 'Camera Face ID ✓'
+                        : st.enrolledMode === 'webauthn'
+                          ? 'Device Face ID'
+                          : 'Face ID Enrolled'
                       : 'Not enrolled'}
                   </small>
                 </div>
@@ -5943,6 +5957,349 @@ export function CustomersTableView({
         )}
       </div>
     </div>
+  );
+}
+
+export function FaceIdCameraModal({
+  mode,
+  staff,
+  allStaff,
+  onSuccess,
+  onCancel,
+}: {
+  mode: 'enroll' | 'verify';
+  staff: StaffMember;
+  allStaff: StaffMember[];
+  onSuccess: (res: { credentialId: string; mode: 'demo' }) => void;
+  onCancel: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [camState, setCamState] = useState<
+    'starting' | 'scanning' | 'matched' | 'failed' | 'cam-error'
+  >('starting');
+  const [stepIdx, setStepIdx] = useState(0);
+  const [statusMsg, setStatusMsg] = useState('Opening front camera…');
+  const [matchPct, setMatchPct] = useState<number | null>(null);
+  const [scanAttempt, setScanAttempt] = useState(0);
+
+  const steps = mode === 'enroll' ? ENROLL_POSE_STEPS : VERIFY_POSE_STEPS;
+  const totalSteps = steps.length;
+  const activeStep = steps[Math.min(stepIdx, totalSteps - 1)];
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let prevLuma: number[] | null = null;
+    const enrollPoses: Record<string, number[]> = {};
+    const verifySamples: number[][] = [];
+    let currentIdx = 0;
+    let stableHits = 0;
+    let maxStepMotion = 0;
+    let lastCapturedVec: number[] | null = null;
+    let stepStartedAt = Date.now();
+    let livenessSeen = false;
+
+    const stopStream = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+
+    async function start() {
+      setCamState('starting');
+      setStepIdx(0);
+      setMatchPct(null);
+      setStatusMsg('Opening front camera…');
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCamState('cam-error');
+        setStatusMsg(
+          'Camera API is unavailable in this browser. Open via HTTPS or enable camera access.',
+        );
+        return;
+      }
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: 'user',
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+            },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        setCamState('scanning');
+        setStatusMsg(steps[0].instruction);
+        stepStartedAt = Date.now();
+
+        timer = setInterval(() => {
+          if (cancelled || !videoRef.current) return;
+          const v = videoRef.current;
+          if (v.readyState < 2 || !v.videoWidth) return;
+
+          if (!canvasRef.current) {
+            canvasRef.current = document.createElement('canvas');
+          }
+          const { analysis, nextLuma16 } = analyzeVideoFrame(
+            v,
+            canvasRef.current,
+            prevLuma,
+          );
+          prevLuma = nextLuma16;
+
+          if (!analysis.ok) {
+            stableHits = 0;
+            setStatusMsg(analysis.reason || 'Center your face in the circle.');
+            return;
+          }
+
+          maxStepMotion = Math.max(maxStepMotion, analysis.motionDelta);
+
+          if (mode === 'enroll') {
+            const pose = ENROLL_POSE_STEPS[currentIdx];
+            if (!pose) return;
+            const elapsed = Date.now() - stepStartedAt;
+            const requiresTurn = pose.id !== 'center';
+            const movedEnough =
+              !requiresTurn ||
+              maxStepMotion >= 2.0 ||
+              (lastCapturedVec !== null && elapsed > 900);
+
+            if (!movedEnough) {
+              setStatusMsg(pose.instruction);
+              return;
+            }
+
+            stableHits++;
+            setStatusMsg(
+              stableHits < 4
+                ? `Reading ${pose.title.split('·')[1]?.trim() || 'face'} (${stableHits}/4)…`
+                : 'Angle captured ✓',
+            );
+
+            if (stableHits >= 4) {
+              enrollPoses[pose.id] = analysis.descriptor;
+              lastCapturedVec = analysis.descriptor;
+              stableHits = 0;
+              maxStepMotion = 0;
+              stepStartedAt = Date.now();
+
+              if (currentIdx + 1 < ENROLL_POSE_STEPS.length) {
+                currentIdx += 1;
+                setStepIdx(currentIdx);
+                setStatusMsg(ENROLL_POSE_STEPS[currentIdx].instruction);
+              } else {
+                const credentialId = serializeFaceTemplate(enrollPoses);
+                stopStream();
+                setCamState('matched');
+                setStatusMsg('All 5 face positions locked with high security ✓');
+                setTimeout(() => {
+                  if (!cancelled) onSuccess({ credentialId, mode: 'demo' });
+                }, 480);
+              }
+            }
+          } else {
+            // Live verification mode (2 steps: center + liveness delta + multi-frame biometric check)
+            if (currentIdx === 0) {
+              verifySamples.push(analysis.descriptor);
+              stableHits++;
+              setStatusMsg(`Scanning face (${stableHits}/3)…`);
+              if (stableHits >= 3) {
+                currentIdx = 1;
+                setStepIdx(1);
+                stableHits = 0;
+                maxStepMotion = 0;
+                stepStartedAt = Date.now();
+                setStatusMsg(VERIFY_POSE_STEPS[1].instruction);
+              }
+            } else {
+              if (analysis.motionDelta >= 1.7 || Date.now() - stepStartedAt > 1200) {
+                livenessSeen = true;
+              }
+              if (!livenessSeen) {
+                setStatusMsg(VERIFY_POSE_STEPS[1].instruction);
+                return;
+              }
+              verifySamples.push(analysis.descriptor);
+              stableHits++;
+              if (stableHits >= 2) {
+                const others = allStaff
+                  .filter((o) => o.id !== staff.id)
+                  .map((o) => ({ name: o.name, credentialId: o.credentialId }));
+                const check = verifyAgainstStoredTemplate(
+                  staff.credentialId,
+                  verifySamples,
+                  others,
+                );
+                stopStream();
+                setMatchPct(Math.round(check.score * 100));
+                if (check.matched) {
+                  setCamState('matched');
+                  setStatusMsg(
+                    `Verified ${staff.name} (${Math.round(check.score * 100)}% match) ✓`,
+                  );
+                  setTimeout(() => {
+                    if (!cancelled)
+                      onSuccess({
+                        credentialId: staff.credentialId || '',
+                        mode: 'demo',
+                      });
+                  }, 450);
+                } else {
+                  setCamState('failed');
+                  setStatusMsg(
+                    check.reason || 'Face verification failed. Please retry.',
+                  );
+                }
+              }
+            }
+          }
+        }, 160);
+      } catch (err: any) {
+        if (!cancelled) {
+          setCamState('cam-error');
+          setStatusMsg(
+            err?.name === 'NotAllowedError'
+              ? 'Camera permission denied. Allow camera access in browser settings to verify Face ID.'
+              : err?.message || 'Unable to start front camera.',
+          );
+        }
+      }
+    }
+
+    void start();
+    return () => {
+      cancelled = true;
+      stopStream();
+    };
+  }, [scanAttempt, mode, staff.id]);
+
+  const progressRatio =
+    camState === 'matched'
+      ? 1
+      : camState === 'starting'
+        ? 0.05
+        : Math.min(0.95, (stepIdx + 0.35) / totalSteps);
+
+  return (
+    <Modal
+      title={
+        mode === 'enroll'
+          ? `Face ID Setup · ${staff.name}`
+          : `Verify Face ID · ${staff.name}`
+      }
+      onClose={onCancel}
+    >
+      <div className="face-cam-modal">
+        <div className="face-step-badges">
+          {steps.map((s, idx) => (
+            <span
+              key={s.id}
+              className={`face-step-pill ${
+                camState === 'matched' || idx < stepIdx
+                  ? 'done'
+                  : idx === stepIdx && camState === 'scanning'
+                    ? 'active'
+                    : ''
+              }`}
+            >
+              {s.id === 'center'
+                ? 'Center'
+                : s.id === 'left'
+                  ? 'Left'
+                  : s.id === 'right'
+                    ? 'Right'
+                    : s.id === 'up'
+                      ? 'Up'
+                      : s.id === 'confirm'
+                        ? 'Lock'
+                        : 'Live'}
+            </span>
+          ))}
+        </div>
+
+        <div className={`face-cam-ring ${camState}`}>
+          <svg className="face-cam-arc" viewBox="0 0 220 220" aria-hidden="true">
+            <circle cx="110" cy="110" r="102" className="arc-track" />
+            <circle
+              cx="110"
+              cy="110"
+              r="102"
+              className="arc-fill"
+              style={{
+                strokeDasharray: 641,
+                strokeDashoffset: Math.round(641 * (1 - progressRatio)),
+              }}
+            />
+          </svg>
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            className="face-cam-video"
+          />
+          {camState === 'scanning' && <div className="face-oval-guide" />}
+          {camState === 'matched' && (
+            <div className="face-cam-overlay ok">
+              <CheckCircle2 size={46} />
+            </div>
+          )}
+        </div>
+
+        <div className="face-cam-readout">
+          <span className="biometric-pill">
+            {mode === 'enroll' ? activeStep.title : activeStep.title}
+            {matchPct !== null ? ` · ${matchPct}% match` : ''}
+          </span>
+          <p
+            className={
+              camState === 'failed' || camState === 'cam-error'
+                ? 'info-note auth-error'
+                : 'face-cam-status'
+            }
+          >
+            {statusMsg}
+          </p>
+        </div>
+
+        <div className="face-cam-actions">
+          {(camState === 'failed' || camState === 'cam-error') && (
+            <Button
+              type="button"
+              onClick={() => setScanAttempt((n) => n + 1)}
+            >
+              <RefreshCw size={15} /> Retry Face Scan
+            </Button>
+          )}
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

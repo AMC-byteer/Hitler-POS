@@ -11,8 +11,11 @@ import {
   ClipboardCheck,
   ClipboardList,
   Clock,
+  Copy,
   Download,
   Eye,
+  KeyRound,
+  Lock,
   LogOut,
   Plus,
   Receipt,
@@ -54,7 +57,12 @@ import {
   isSupabaseConfigured,
   signInOwnerWithSupabase,
   signUpOwnerWithSupabase,
+  verifyOwnerSecretCodeRemote,
 } from './lib/supabase';
+import {
+  loadOwnerVault,
+  matchesSecretCode,
+} from './lib/access-codes';
 import { dedupeCategories, normalizeCatalogLabel } from './lib/catalog-validation';
 import { Button, Modal } from './ui';
 import {
@@ -81,13 +89,25 @@ function isLegacyDemoStaff(s: StaffMember): boolean {
 
 export function LoginScreen({
   db,
+  activeOwnerId,
   onOwnerLogin,
+  onOwnerSecretLogin,
   onOwnerSignUp,
   onStaffFaceLogin,
   onStaffFaceSignUp,
 }: {
   db: State;
-  onOwnerLogin: (owner: OwnerAccount, accessToken?: string) => void;
+  activeOwnerId: string;
+  onOwnerLogin: (
+    owner: OwnerAccount,
+    accessToken?: string,
+    refreshToken?: string,
+  ) => void;
+  onOwnerSecretLogin: (
+    owner: OwnerAccount | null,
+    refreshToken?: string,
+    secretCode?: string,
+  ) => Promise<void>;
   onOwnerSignUp: (
     payload: {
       id?: string;
@@ -96,8 +116,10 @@ export function LoginScreen({
       email: string;
       phone: string;
       password: string;
+      secretCode: string;
     },
     accessToken?: string,
+    refreshToken?: string,
   ) => void;
   onStaffFaceLogin: (staff: StaffMember) => Promise<void>;
   onStaffFaceSignUp: (payload: {
@@ -107,22 +129,31 @@ export function LoginScreen({
   }) => Promise<void>;
 }) {
   const activeStaff = db.staff.filter((s) => s.active && !isLegacyDemoStaff(s));
-  const [tab, setTab] = useState<Role>(activeStaff.length ? 'Staff' : 'Owner');
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const initialOwnerPortal =
+    typeof window !== 'undefined' &&
+    (window.location.hash === '#owner' ||
+      new URLSearchParams(window.location.search).get('owner') === '1');
+  const [ownerPortal, setOwnerPortal] = useState(initialOwnerPortal);
+  const [ownerSubTab, setOwnerSubTab] = useState<
+    'unlock' | 'owner-signup' | 'staff-signup'
+  >('unlock');
+  const [useEmailLogin, setUseEmailLogin] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
 
-  // Staff sign in & Face ID sign up state
+  // Staff sign in & Owner-managed Staff Face ID sign up state
   const [selectedId, setSelectedId] = useState(activeStaff[0]?.id ?? '');
   const [staffName, setStaffName] = useState('');
   const [staffCode, setStaffCode] = useState(
     `STAFF-${String(db.staff.length + 1).padStart(3, '0')}`,
   );
   const [staffPhone, setStaffPhone] = useState('');
+  const [staffApproveSecret, setStaffApproveSecret] = useState('');
   const [facePhase, setFacePhase] = useState<'idle' | 'scanning' | 'verified'>(
     'idle',
   );
 
-  // Owner sign in & sign up state (empty by default; uses database or sign up)
+  // Owner secret unlock, email sign in & sign up state
+  const [ownerSecretInput, setOwnerSecretInput] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [signupOwnerName, setSignupOwnerName] = useState('');
@@ -133,13 +164,31 @@ export function LoginScreen({
   const [signupOwnerPhone, setSignupOwnerPhone] = useState('');
   const [signupOwnerPass, setSignupOwnerPass] = useState('');
   const [signupOwnerConfirm, setSignupOwnerConfirm] = useState('');
+  const [signupOwnerSecret, setSignupOwnerSecret] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [webAuthnReady, setWebAuthnReady] = useState<boolean | null>(null);
 
+  const vault = loadOwnerVault();
+  const knownLocalSecret =
+    (db.settings.ownerSecretCode || '').trim() ||
+    (vault?.secretCode || '').trim();
+
   useEffect(() => {
     void canUsePlatformFaceId().then(setWebAuthnReady);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        setOwnerPortal((v) => !v);
+        setErr('');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   const currentStaff =
@@ -173,11 +222,34 @@ export function LoginScreen({
     const cleanPhone = staffPhone.trim();
     if (cleanName.length < 2) return setErr('Enter staff full name');
     if (cleanCode.length < 3) return setErr('Enter a valid staff code');
-    if (
-      db.staff.some((s) => s.code.toUpperCase() === cleanCode)
-    )
+    if (db.staff.some((s) => s.code.toUpperCase() === cleanCode))
       return setErr(`Staff code ${cleanCode} already exists`);
     if (cleanPhone.length < 8) return setErr('Enter a valid mobile number');
+
+    // Require Owner Permanent Secret Code when enrolling new staff from Owner Portal
+    const cleanApproval = staffApproveSecret.trim();
+    if (knownLocalSecret) {
+      if (!matchesSecretCode(cleanApproval, knownLocalSecret)) {
+        return setErr('Enter valid Owner Permanent Secret Code to register staff');
+      }
+    } else if (isSupabaseConfigured()) {
+      setBusy(true);
+      try {
+        const remoteCheck = await verifyOwnerSecretCodeRemote(
+          activeOwnerId,
+          cleanApproval,
+        );
+        if (remoteCheck.checked && !remoteCheck.ok) {
+          setBusy(false);
+          return setErr(
+            'Enter valid Owner Permanent Secret Code (set it in Owner Settings first)',
+          );
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
+
     await runFaceAnimation(() =>
       onStaffFaceSignUp({
         name: cleanName,
@@ -187,6 +259,53 @@ export function LoginScreen({
     );
   }
 
+  async function handleOwnerSecretUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    const entered = ownerSecretInput.trim();
+    if (entered.length < 4) {
+      return setErr('Enter your permanent Owner secret code');
+    }
+
+    if (knownLocalSecret && matchesSecretCode(entered, knownLocalSecret)) {
+      const matchedOwner =
+        vault?.owner ?? db.owners[0] ?? null;
+      setBusy(true);
+      try {
+        await onOwnerSecretLogin(matchedOwner, vault?.refreshToken, entered);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (isSupabaseConfigured()) {
+      setBusy(true);
+      try {
+        const remote = await verifyOwnerSecretCodeRemote(activeOwnerId, entered);
+        if (remote.ok) {
+          const matchedOwner =
+            remote.owner ?? vault?.owner ?? db.owners[0] ?? null;
+          await onOwnerSecretLogin(
+            matchedOwner,
+            vault?.refreshToken,
+            entered,
+          );
+          return;
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    if (!knownLocalSecret) {
+      return setErr(
+        'No permanent secret code saved yet. Tap "Use Email & Password" once to sign in and set your permanent secret code.',
+      );
+    }
+    return setErr('Incorrect Owner secret code');
+  }
+
   async function handleOwnerSignIn(e: React.FormEvent) {
     e.preventDefault();
     setErr('');
@@ -194,11 +313,13 @@ export function LoginScreen({
     if (isSupabaseConfigured()) {
       setBusy(true);
       try {
-        const { owner, accessToken } = await signInOwnerWithSupabase(
-          email,
-          ownerPassword,
+        const { owner, accessToken, refreshToken } =
+          await signInOwnerWithSupabase(email, ownerPassword);
+        onOwnerLogin(
+          { ...owner, password: ownerPassword },
+          accessToken,
+          refreshToken,
         );
-        onOwnerLogin({ ...owner, password: ownerPassword }, accessToken);
         return;
       } catch (ex: any) {
         setErr(ex?.message || 'Database owner login failed');
@@ -208,7 +329,7 @@ export function LoginScreen({
     }
     if (!db.owners.length) {
       return setErr(
-        'No owner account configured yet. Connect Supabase in .env.local or create an Owner account below.',
+        'No owner account configured yet. Connect Supabase in .env.local or open Owner Sign Up.',
       );
     }
     const found = db.owners.find(
@@ -228,6 +349,7 @@ export function LoginScreen({
     const storeName = signupStoreName.trim();
     const email = signupOwnerEmail.trim().toLowerCase();
     const phone = signupOwnerPhone.trim();
+    const secretCode = signupOwnerSecret.trim();
     if (name.length < 2) return setErr('Enter owner full name');
     if (storeName.length < 2) return setErr('Enter your store name');
     if (!email.includes('@')) return setErr('Enter a valid email address');
@@ -240,8 +362,11 @@ export function LoginScreen({
       return setErr('Password must be at least 6 characters');
     if (signupOwnerPass !== signupOwnerConfirm)
       return setErr('Passwords do not match');
+    if (secretCode.length < 4)
+      return setErr('Set a permanent Owner secret code (min 4 digits/characters)');
     let supabaseId: string | undefined;
     let supabaseToken: string | undefined;
+    let supabaseRefresh: string | undefined;
     if (isSupabaseConfigured()) {
       setBusy(true);
       try {
@@ -254,6 +379,7 @@ export function LoginScreen({
         });
         supabaseId = signed.owner.id;
         supabaseToken = signed.accessToken;
+        supabaseRefresh = signed.refreshToken;
       } catch (ex: any) {
         setBusy(false);
         return setErr(ex?.message || 'Unable to register owner in Supabase');
@@ -269,8 +395,10 @@ export function LoginScreen({
         email,
         phone,
         password: signupOwnerPass,
+        secretCode,
       },
       supabaseToken,
+      supabaseRefresh,
     );
   }
 
@@ -327,444 +455,513 @@ export function LoginScreen({
             {db.settings.name}
           </div>
           <span className="badge">
-            {tab === 'Staff' ? 'Mobile POS' : 'Laptop & Mobile'}
+            {ownerPortal ? 'Owner Portal' : 'Mobile POS'}
           </span>
         </div>
 
-        <div>
-          <h2>
-            {mode === 'signin'
-              ? tab === 'Staff'
-                ? 'Staff Face ID Sign In'
-                : 'Owner Sign In'
-              : tab === 'Staff'
-                ? 'Staff Face ID Sign Up'
-                : 'Create Owner Account'}
-          </h2>
-          <p className="muted" style={{ marginTop: 4 }}>
-            {tab === 'Staff'
-              ? mode === 'signin'
-                ? 'Verify Face ID to open Mobile POS and start your 5-hour attendance.'
-                : 'Register your staff profile and enroll Face ID in one step.'
-              : mode === 'signin'
-                ? 'Sign in to manage stock, reports, billing, and staff attendance.'
-                : 'Set up your store owner account for laptop and mobile access.'}
-          </p>
-        </div>
+        {!ownerPortal ? (
+          <>
+            <div>
+              <h2>Staff Face ID Sign In</h2>
+              <p className="muted" style={{ marginTop: 4 }}>
+                Verify Face ID and enter today&apos;s Owner code to open Mobile POS.
+              </p>
+            </div>
 
-        <div className="role-tabs" role="tablist" aria-label="Account role">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'Staff'}
-            className={tab === 'Staff' ? 'active' : ''}
-            onClick={() => {
-              setTab('Staff');
-              setErr('');
-              setFacePhase('idle');
-            }}
-          >
-            <ScanFace size={16} /> Staff (Mobile POS)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'Owner'}
-            className={tab === 'Owner' ? 'active' : ''}
-            onClick={() => {
-              setTab('Owner');
-              setErr('');
-              setFacePhase('idle');
-            }}
-          >
-            <ShieldCheck size={16} /> Owner (Laptop & Mobile)
-          </button>
-        </div>
-
-        <div className="auth-mode-tabs" role="tablist" aria-label="Auth mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signin'}
-            className={mode === 'signin' ? 'active' : ''}
-            onClick={() => {
-              setMode('signin');
-              setErr('');
-              setFacePhase('idle');
-            }}
-          >
-            <UserCheck size={15} />{' '}
-            {tab === 'Staff' ? 'Face ID Sign In' : 'Sign In'}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signup'}
-            className={mode === 'signup' ? 'active' : ''}
-            onClick={() => {
-              setMode('signup');
-              setErr('');
-              setFacePhase('idle');
-            }}
-          >
-            <UserPlus size={15} />{' '}
-            {tab === 'Staff' ? 'Face ID Sign Up' : 'Sign Up'}
-          </button>
-        </div>
-
-        {tab === 'Staff' && mode === 'signin' && (
-          <div className="face-login-box">
-            {activeStaff.length ? (
-              <>
-                <div className="staff-picker-list">
-                  {activeStaff.map((s) => {
-                    const selected = s.id === currentStaff?.id;
-                    const shiftActive = !!activeAttendanceForStaff(
-                      db.attendance,
-                      s.id,
-                    );
-                    return (
-                      <button
-                        type="button"
-                        key={s.id}
-                        className={`staff-picker-item ${selected ? 'selected' : ''}`}
-                        onClick={() => {
-                          setSelectedId(s.id);
-                          setErr('');
-                          setFacePhase('idle');
-                        }}
-                      >
-                        <div className="avatar">
-                          {getFaceTemplatePhoto(s.credentialId) ? (
-                            <img
-                              src={getFaceTemplatePhoto(s.credentialId)!}
-                              alt={s.name}
-                            />
-                          ) : (
-                            s.name
-                              .split(' ')
-                              .map((n) => n[0])
-                              .slice(0, 2)
-                              .join('')
-                          )}
-                        </div>
-                        <div className="staff-picker-meta">
-                          <b>{s.name}</b>
-                          <small>
-                            {s.code} · {s.phone}
-                          </small>
-                        </div>
-                        <span
-                          className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
+            <div className="face-login-box">
+              {activeStaff.length ? (
+                <>
+                  <div className="staff-picker-list">
+                    {activeStaff.map((s) => {
+                      const selected = s.id === currentStaff?.id;
+                      const shiftActive = !!activeAttendanceForStaff(
+                        db.attendance,
+                        s.id,
+                      );
+                      return (
+                        <button
+                          type="button"
+                          key={s.id}
+                          className={`staff-picker-item ${selected ? 'selected' : ''}`}
+                          onClick={() => {
+                            setSelectedId(s.id);
+                            setErr('');
+                            setFacePhase('idle');
+                          }}
                         >
-                          {shiftActive
-                            ? 'On shift'
-                            : s.faceEnrolled
-                              ? 'Face ID'
-                              : 'Setup Face ID'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className={`face-card ${facePhase}`}>
-                  <div className={`face-icon-ring ${facePhase}`}>
-                    {facePhase === 'verified' ? (
-                      <CheckCircle2 size={32} />
-                    ) : (
-                      <ScanFace size={32} />
-                    )}
-                    {facePhase === 'scanning' && <span className="face-scan-line" />}
+                          <div className="avatar">
+                            {getFaceTemplatePhoto(s.credentialId) ? (
+                              <img
+                                src={getFaceTemplatePhoto(s.credentialId)!}
+                                alt={s.name}
+                              />
+                            ) : (
+                              s.name
+                                .split(' ')
+                                .map((n) => n[0])
+                                .slice(0, 2)
+                                .join('')
+                            )}
+                          </div>
+                          <div className="staff-picker-meta">
+                            <b>{s.name}</b>
+                            <small>
+                              {s.code} · {s.phone}
+                            </small>
+                          </div>
+                          <span
+                            className={`badge ${s.faceEnrolled ? '' : 'amber'}`}
+                          >
+                            {shiftActive
+                              ? 'On shift'
+                              : s.faceEnrolled
+                                ? 'Face ID'
+                                : 'Setup Face ID'}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <b>
-                    {facePhase === 'scanning'
-                      ? 'Scanning Face ID…'
-                      : facePhase === 'verified'
-                        ? 'Face ID Verified'
-                        : currentStaff?.faceEnrolled
-                          ? `Ready for ${currentStaff.name}`
-                          : `First-time Face ID setup for ${currentStaff?.name}`}
-                  </b>
-                  <p className="muted">
-                    Face ID sign-in opens Mobile POS and records attendance for{' '}
-                    <b>5 hours</b> before requiring re-check-in.
-                  </p>
-                  <span className="biometric-pill">{biometricBadge}</span>
-                </div>
 
+                  <div className={`face-card ${facePhase}`}>
+                    <div className={`face-icon-ring ${facePhase}`}>
+                      {facePhase === 'verified' ? (
+                        <CheckCircle2 size={32} />
+                      ) : (
+                        <ScanFace size={32} />
+                      )}
+                      {facePhase === 'scanning' && <span className="face-scan-line" />}
+                    </div>
+                    <b>
+                      {facePhase === 'scanning'
+                        ? 'Scanning Face ID…'
+                        : facePhase === 'verified'
+                          ? 'Face ID Verified'
+                          : currentStaff?.faceEnrolled
+                            ? `Ready for ${currentStaff.name}`
+                            : `First-time Face ID setup for ${currentStaff?.name}`}
+                    </b>
+                    <p className="muted">
+                      Face ID sign-in opens Mobile POS for <b>5 hours</b> after
+                      morning code verification.
+                    </p>
+                    <span className="biometric-pill">{biometricBadge}</span>
+                  </div>
+
+                  {err && (
+                    <p role="alert" className="info-note auth-error">
+                      {err}
+                    </p>
+                  )}
+
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleFaceLogin()}
+                  >
+                    <ScanFace size={17} />
+                    {busy
+                      ? 'Verifying Face ID…'
+                      : currentStaff?.faceEnrolled
+                        ? 'Verify Face ID & Sign In'
+                        : 'Enroll Face ID & Sign In'}
+                  </Button>
+                </>
+              ) : (
+                <div className="face-card">
+                  <p className="muted">
+                    No active staff enrolled yet. Ask the Store Owner to register
+                    your profile inside the Owner section.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="auth-footer-bar">
+              <small className="auth-footer-note">
+                Staff Mobile POS · 5h Face ID &amp; Morning Code
+              </small>
+              <button
+                type="button"
+                className="owner-portal-link"
+                title="Store Admin Access"
+                onClick={() => {
+                  setOwnerPortal(true);
+                  setOwnerSubTab('unlock');
+                  setErr('');
+                }}
+              >
+                <Lock size={12} /> Admin
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="owner-portal-head">
+              <div>
+                <h2>
+                  {ownerSubTab === 'unlock'
+                    ? useEmailLogin
+                      ? 'Owner Email Sign In'
+                      : 'Owner Secret Code'
+                    : ownerSubTab === 'owner-signup'
+                      ? 'Create Owner Account'
+                      : 'Register Staff Face ID'}
+                </h2>
+                <p className="muted" style={{ marginTop: 4 }}>
+                  {ownerSubTab === 'unlock'
+                    ? useEmailLogin
+                      ? 'First-time device link using your Owner email & password.'
+                      : 'Enter your permanent Owner secret code to open the Owner section.'
+                    : ownerSubTab === 'owner-signup'
+                      ? 'Set up your store owner account & permanent secret code.'
+                      : 'Enroll a new staff member and capture their 5-angle Face ID.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setOwnerPortal(false);
+                  setUseEmailLogin(false);
+                  setErr('');
+                }}
+              >
+                ← Staff Login
+              </button>
+            </div>
+
+            <div className="owner-sub-tabs" role="tablist" aria-label="Owner Portal options">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ownerSubTab === 'unlock'}
+                className={ownerSubTab === 'unlock' ? 'active' : ''}
+                onClick={() => {
+                  setOwnerSubTab('unlock');
+                  setErr('');
+                }}
+              >
+                <KeyRound size={14} /> Secret Code
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ownerSubTab === 'owner-signup'}
+                className={ownerSubTab === 'owner-signup' ? 'active' : ''}
+                onClick={() => {
+                  setOwnerSubTab('owner-signup');
+                  setErr('');
+                }}
+              >
+                <ShieldCheck size={14} /> Owner Sign Up
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ownerSubTab === 'staff-signup'}
+                className={ownerSubTab === 'staff-signup' ? 'active' : ''}
+                onClick={() => {
+                  setOwnerSubTab('staff-signup');
+                  setErr('');
+                }}
+              >
+                <UserPlus size={14} /> Staff Sign Up
+              </button>
+            </div>
+
+            {ownerSubTab === 'unlock' && !useEmailLogin && (
+              <form
+                className="owner-login-form"
+                onSubmit={handleOwnerSecretUnlock}
+              >
+                <label>
+                  Permanent Owner Secret Code
+                  <input
+                    required
+                    autoFocus
+                    minLength={4}
+                    type={passwordVisible ? 'text' : 'password'}
+                    value={ownerSecretInput}
+                    onChange={(e) => setOwnerSecretInput(e.target.value)}
+                    placeholder="Enter your permanent secret code"
+                  />
+                </label>
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={passwordVisible}
+                    onChange={(e) => setPasswordVisible(e.target.checked)}
+                  />{' '}
+                  Show secret code
+                </label>
                 {err && (
                   <p role="alert" className="info-note auth-error">
                     {err}
                   </p>
                 )}
-
-                <Button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleFaceLogin()}
-                >
-                  <ScanFace size={17} />
-                  {busy
-                    ? 'Verifying Face ID…'
-                    : currentStaff?.faceEnrolled
-                      ? 'Verify Face ID & Sign In'
-                      : 'Enroll Face ID & Sign In'}
+                <Button type="submit" disabled={busy}>
+                  <KeyRound size={16} />{' '}
+                  {busy ? 'Opening Owner Section…' : 'Open Owner Section'}
                 </Button>
                 <button
                   type="button"
                   className="text-button auth-switch-link"
                   onClick={() => {
-                    setMode('signup');
+                    setUseEmailLogin(true);
                     setErr('');
                   }}
                 >
-                  New staff member? Register & enroll Face ID →
+                  First time on this device? Use Email &amp; Password →
                 </button>
-              </>
-            ) : (
-              <div className="face-card">
-                <p className="muted">
-                  No active staff profiles yet. Switch to <b>Face ID Sign Up</b>{' '}
-                  to create your first staff account.
-                </p>
-                <Button
+              </form>
+            )}
+
+            {ownerSubTab === 'unlock' && useEmailLogin && (
+              <form className="owner-login-form" onSubmit={handleOwnerSignIn}>
+                <label>
+                  Owner email
+                  <input
+                    required
+                    type="email"
+                    autoComplete="username"
+                    value={ownerEmail}
+                    onChange={(e) => setOwnerEmail(e.target.value)}
+                    placeholder="Enter owner email"
+                  />
+                </label>
+                <label>
+                  Password
+                  <input
+                    required
+                    minLength={4}
+                    type={passwordVisible ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={ownerPassword}
+                    onChange={(e) => setOwnerPassword(e.target.value)}
+                    placeholder="Enter password"
+                  />
+                </label>
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={passwordVisible}
+                    onChange={(e) => setPasswordVisible(e.target.checked)}
+                  />{' '}
+                  Show password
+                </label>
+                {err && (
+                  <p role="alert" className="info-note auth-error">
+                    {err}
+                  </p>
+                )}
+                <Button type="submit" disabled={busy}>
+                  {busy ? 'Signing in…' : 'Sign In as Owner'}
+                </Button>
+                <button
                   type="button"
+                  className="text-button auth-switch-link"
                   onClick={() => {
-                    setMode('signup');
+                    setUseEmailLogin(false);
                     setErr('');
                   }}
                 >
-                  <UserPlus size={16} /> Go to Face ID Sign Up
-                </Button>
-              </div>
+                  ← Back to Permanent Secret Code login
+                </button>
+              </form>
             )}
-          </div>
-        )}
 
-        {tab === 'Staff' && mode === 'signup' && (
-          <form className="face-login-box" onSubmit={handleFaceSignUp}>
-            <div className="signup-steps">
-              <span className="active">1. Staff Profile</span>
-              <span className={facePhase !== 'idle' ? 'active' : ''}>
-                2. Face ID Scan
-              </span>
-              <span className={facePhase === 'verified' ? 'active' : ''}>
-                3. 5h Shift Active
-              </span>
-            </div>
-            <label>
-              Full name
-              <input
-                required
-                value={staffName}
-                onChange={(e) => setStaffName(e.target.value)}
-                placeholder="Enter full name"
-              />
-            </label>
-            <div className="auth-two-col">
-              <label>
-                Staff code
-                <input
-                  required
-                  value={staffCode}
-                  onChange={(e) => setStaffCode(e.target.value)}
-                  placeholder="STAFF-001"
-                />
-              </label>
-              <label>
-                Mobile number
-                <input
-                  required
-                  type="tel"
-                  value={staffPhone}
-                  onChange={(e) => setStaffPhone(e.target.value)}
-                  placeholder="Enter mobile number"
-                />
-              </label>
-            </div>
-
-            <div className={`face-card compact ${facePhase}`}>
-              <div className={`face-icon-ring ${facePhase}`}>
-                {facePhase === 'verified' ? (
-                  <CheckCircle2 size={28} />
-                ) : (
-                  <ScanFace size={28} />
+            {ownerSubTab === 'owner-signup' && (
+              <form className="owner-login-form" onSubmit={handleOwnerCreate}>
+                <div className="owner-switch-strip">
+                  <span>Want to register staff instead?</span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setOwnerSubTab('staff-signup');
+                      setErr('');
+                    }}
+                  >
+                    Switch to Staff Sign Up →
+                  </button>
+                </div>
+                <div className="auth-two-col">
+                  <label>
+                    Owner name
+                    <input
+                      required
+                      value={signupOwnerName}
+                      onChange={(e) => setSignupOwnerName(e.target.value)}
+                      placeholder="Enter owner name"
+                    />
+                  </label>
+                  <label>
+                    Store name
+                    <input
+                      required
+                      value={signupStoreName}
+                      onChange={(e) => setSignupStoreName(e.target.value)}
+                      placeholder="Enter store name"
+                    />
+                  </label>
+                </div>
+                <div className="auth-two-col">
+                  <label>
+                    Owner email
+                    <input
+                      required
+                      type="email"
+                      value={signupOwnerEmail}
+                      onChange={(e) => setSignupOwnerEmail(e.target.value)}
+                      placeholder="Enter owner email"
+                    />
+                  </label>
+                  <label>
+                    Mobile number
+                    <input
+                      required
+                      type="tel"
+                      value={signupOwnerPhone}
+                      onChange={(e) => setSignupOwnerPhone(e.target.value)}
+                      placeholder="Enter mobile number"
+                    />
+                  </label>
+                </div>
+                <div className="auth-two-col">
+                  <label>
+                    Password
+                    <input
+                      required
+                      minLength={6}
+                      type={passwordVisible ? 'text' : 'password'}
+                      value={signupOwnerPass}
+                      onChange={(e) => setSignupOwnerPass(e.target.value)}
+                      placeholder="Min 6 characters"
+                    />
+                  </label>
+                  <label>
+                    Confirm password
+                    <input
+                      required
+                      minLength={6}
+                      type={passwordVisible ? 'text' : 'password'}
+                      value={signupOwnerConfirm}
+                      onChange={(e) => setSignupOwnerConfirm(e.target.value)}
+                      placeholder="Re-enter password"
+                    />
+                  </label>
+                </div>
+                <label>
+                  Permanent Owner Secret Code (for daily quick login)
+                  <input
+                    required
+                    minLength={4}
+                    type={passwordVisible ? 'text' : 'password'}
+                    value={signupOwnerSecret}
+                    onChange={(e) => setSignupOwnerSecret(e.target.value)}
+                    placeholder="e.g. 2580 (min 4 characters)"
+                  />
+                </label>
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={passwordVisible}
+                    onChange={(e) => setPasswordVisible(e.target.checked)}
+                  />{' '}
+                  Show passwords &amp; secret code
+                </label>
+                {err && (
+                  <p role="alert" className="info-note auth-error">
+                    {err}
+                  </p>
                 )}
-                {facePhase === 'scanning' && <span className="face-scan-line" />}
-              </div>
-              <b>
-                {facePhase === 'scanning'
-                  ? 'Enrolling Face ID…'
-                  : facePhase === 'verified'
-                    ? 'Face ID Enrolled ✓'
-                    : 'Face ID Enrollment'}
-              </b>
-              <small>
-                Your Face ID will be bound to this account for 5-hour attendance
-                check-ins. ({biometricBadge})
-              </small>
-            </div>
-
-            {err && (
-              <p role="alert" className="info-note auth-error">
-                {err}
-              </p>
+                <Button type="submit" disabled={busy}>
+                  <UserPlus size={16} />{' '}
+                  {busy ? 'Creating Owner Account…' : 'Create Owner Account'}
+                </Button>
+              </form>
             )}
 
-            <Button type="submit" disabled={busy}>
-              <ScanFace size={17} />
-              {busy ? 'Enrolling Face ID…' : 'Sign Up & Enroll Face ID'}
-            </Button>
-          </form>
-        )}
-
-        {tab === 'Owner' && mode === 'signin' && (
-          <form className="owner-login-form" onSubmit={handleOwnerSignIn}>
-            <label>
-              Owner email
-              <input
-                required
-                type="email"
-                autoComplete="username"
-                value={ownerEmail}
-                onChange={(e) => setOwnerEmail(e.target.value)}
-                placeholder="Enter owner email"
-              />
-            </label>
-            <label>
-              Password
-              <input
-                required
-                minLength={4}
-                type={passwordVisible ? 'text' : 'password'}
-                autoComplete="current-password"
-                value={ownerPassword}
-                onChange={(e) => setOwnerPassword(e.target.value)}
-                placeholder="Enter password"
-              />
-            </label>
-            <label className="check-label">
-              <input
-                type="checkbox"
-                checked={passwordVisible}
-                onChange={(e) => setPasswordVisible(e.target.checked)}
-              />{' '}
-              Show password
-            </label>
-            {err && (
-              <p role="alert" className="info-note auth-error">
-                {err}
-              </p>
+            {ownerSubTab === 'staff-signup' && (
+              <form className="face-login-box" onSubmit={handleFaceSignUp}>
+                <div className="owner-switch-strip">
+                  <span>Creating an Owner account?</span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setOwnerSubTab('owner-signup');
+                      setErr('');
+                    }}
+                  >
+                    Switch to Owner Sign Up →
+                  </button>
+                </div>
+                <div className="signup-steps">
+                  <span className="active">1. Owner Verify</span>
+                  <span className={facePhase !== 'idle' ? 'active' : ''}>
+                    2. Staff Face ID
+                  </span>
+                  <span className={facePhase === 'verified' ? 'active' : ''}>
+                    3. Ready
+                  </span>
+                </div>
+                {(knownLocalSecret || isSupabaseConfigured()) && (
+                  <label>
+                    Owner Permanent Secret Code
+                    <input
+                      required={Boolean(knownLocalSecret)}
+                      type="password"
+                      value={staffApproveSecret}
+                      onChange={(e) => setStaffApproveSecret(e.target.value)}
+                      placeholder="Enter Owner secret code to approve"
+                    />
+                  </label>
+                )}
+                <label>
+                  Staff full name
+                  <input
+                    required
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    placeholder="Enter full name"
+                  />
+                </label>
+                <div className="auth-two-col">
+                  <label>
+                    Staff code
+                    <input
+                      required
+                      value={staffCode}
+                      onChange={(e) => setStaffCode(e.target.value)}
+                      placeholder="STAFF-001"
+                    />
+                  </label>
+                  <label>
+                    Mobile number
+                    <input
+                      required
+                      type="tel"
+                      value={staffPhone}
+                      onChange={(e) => setStaffPhone(e.target.value)}
+                      placeholder="Enter mobile number"
+                    />
+                  </label>
+                </div>
+                {err && (
+                  <p role="alert" className="info-note auth-error">
+                    {err}
+                  </p>
+                )}
+                <Button type="submit" disabled={busy}>
+                  <ScanFace size={17} />
+                  {busy ? 'Enrolling Face ID…' : 'Register Staff & Enroll Face ID'}
+                </Button>
+              </form>
             )}
-            <Button type="submit" disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign In as Owner'}
-            </Button>
-            <small className="muted">
-              {isSupabaseConfigured()
-                ? 'Connected to Supabase database authentication.'
-                : 'Uses your database Owner account (connect .env.local or sign up below).'}
-            </small>
-          </form>
+          </>
         )}
-
-        {tab === 'Owner' && mode === 'signup' && (
-          <form className="owner-login-form" onSubmit={handleOwnerCreate}>
-            <div className="auth-two-col">
-              <label>
-                Owner name
-                <input
-                  required
-                  value={signupOwnerName}
-                  onChange={(e) => setSignupOwnerName(e.target.value)}
-                  placeholder="Enter owner name"
-                />
-              </label>
-              <label>
-                Store name
-                <input
-                  required
-                  value={signupStoreName}
-                  onChange={(e) => setSignupStoreName(e.target.value)}
-                  placeholder="Enter store name"
-                />
-              </label>
-            </div>
-            <div className="auth-two-col">
-              <label>
-                Owner email
-                <input
-                  required
-                  type="email"
-                  value={signupOwnerEmail}
-                  onChange={(e) => setSignupOwnerEmail(e.target.value)}
-                  placeholder="Enter owner email"
-                />
-              </label>
-              <label>
-                Mobile number
-                <input
-                  required
-                  type="tel"
-                  value={signupOwnerPhone}
-                  onChange={(e) => setSignupOwnerPhone(e.target.value)}
-                  placeholder="Enter mobile number"
-                />
-              </label>
-            </div>
-            <div className="auth-two-col">
-              <label>
-                Password
-                <input
-                  required
-                  minLength={6}
-                  type={passwordVisible ? 'text' : 'password'}
-                  value={signupOwnerPass}
-                  onChange={(e) => setSignupOwnerPass(e.target.value)}
-                  placeholder="Min 6 characters"
-                />
-              </label>
-              <label>
-                Confirm password
-                <input
-                  required
-                  minLength={6}
-                  type={passwordVisible ? 'text' : 'password'}
-                  value={signupOwnerConfirm}
-                  onChange={(e) => setSignupOwnerConfirm(e.target.value)}
-                  placeholder="Re-enter password"
-                />
-              </label>
-            </div>
-            <label className="check-label">
-              <input
-                type="checkbox"
-                checked={passwordVisible}
-                onChange={(e) => setPasswordVisible(e.target.checked)}
-              />{' '}
-              Show passwords
-            </label>
-            {err && (
-              <p role="alert" className="info-note auth-error">
-                {err}
-              </p>
-            )}
-            <Button type="submit" disabled={busy}>
-              <UserPlus size={16} />{' '}
-              {busy ? 'Creating Owner Account…' : 'Create Owner Account'}
-            </Button>
-            <small className="muted">
-              {isSupabaseConfigured()
-                ? 'Saves Owner account directly to Supabase database.'
-                : 'Supabase env not active yet — restart npm run dev after saving .env.'}
-            </small>
-          </form>
-        )}
-
-        <small className="auth-footer-note">
-          Staff signs into the Mobile POS layout · Owner accesses both Laptop &
-          Mobile.
-        </small>
       </div>
     </div>
   );
@@ -1037,6 +1234,10 @@ export function StaffAttendanceView({
   isOwner,
   currentStaff,
   nowMs,
+  dailyCode,
+  onRegenerateDailyCode,
+  onCopyDailyCode,
+  onRegisterStaffWithFace,
   onAddStaff,
   onEditStaff,
   onDeleteStaff,
@@ -1049,6 +1250,10 @@ export function StaffAttendanceView({
   isOwner: boolean;
   currentStaff: StaffMember | null;
   nowMs: number;
+  dailyCode?: string;
+  onRegenerateDailyCode?: () => void;
+  onCopyDailyCode?: () => void;
+  onRegisterStaffWithFace?: () => void;
   onAddStaff: () => void;
   onEditStaff: (s: StaffMember) => void;
   onDeleteStaff?: (s: StaffMember) => void;
@@ -1252,6 +1457,36 @@ export function StaffAttendanceView({
             </div>
           </div>
 
+          {dailyCode && (
+            <div className="daily-code-card card">
+              <div className="daily-code-left">
+                <div className="live-icon">
+                  <KeyRound size={20} />
+                </div>
+                <div>
+                  <span className="badge">Today&apos;s Staff Morning Code</span>
+                  <div className="daily-code-digits">{dailyCode}</div>
+                  <small className="muted">
+                    Staff must enter this code after Face ID verification to open
+                    the Mobile POS today.
+                  </small>
+                </div>
+              </div>
+              <div className="inline-actions">
+                {onCopyDailyCode && (
+                  <Button variant="outline" onClick={onCopyDailyCode}>
+                    <Copy size={15} /> Copy code
+                  </Button>
+                )}
+                {onRegenerateDailyCode && (
+                  <Button variant="outline" onClick={onRegenerateDailyCode}>
+                    <RefreshCw size={15} /> New code
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           <section className="card">
             <div className="section-head">
               <div>
@@ -1261,9 +1496,16 @@ export function StaffAttendanceView({
                   expire every 5 hours.
                 </p>
               </div>
-              <Button onClick={onAddStaff}>
-                <Plus size={16} /> Add staff
-              </Button>
+              <div className="inline-actions">
+                {onRegisterStaffWithFace && (
+                  <Button onClick={onRegisterStaffWithFace}>
+                    <ScanFace size={16} /> Register Staff (Face ID)
+                  </Button>
+                )}
+                <Button variant={onRegisterStaffWithFace ? 'outline' : 'default'} onClick={onAddStaff}>
+                  <Plus size={16} /> Add staff
+                </Button>
+              </div>
             </div>
             <div className="table-wrap desktop-table-only">
               <table>
@@ -2548,6 +2790,7 @@ export function ThreePriceReportTables({
 export function ProfileSection({
   db,
   isStaff,
+  canSwitchToOwner = true,
   currentStaff,
   currentOwner,
   activeShift,
@@ -2560,6 +2803,7 @@ export function ProfileSection({
 }: {
   db: State;
   isStaff: boolean;
+  canSwitchToOwner?: boolean;
   currentStaff?: StaffMember;
   currentOwner?: OwnerAccount;
   activeShift: AttendanceSession | null;
@@ -2876,9 +3120,11 @@ export function ProfileSection({
           </div>
         </div>
         <div className="profile-action-row">
-          <Button variant="outline" onClick={onSwitchRole}>
-            {isStaff ? 'Switch to Owner view' : 'Switch to Staff App'}
-          </Button>
+          {(!isStaff || canSwitchToOwner) && (
+            <Button variant="outline" onClick={onSwitchRole}>
+              {isStaff ? 'Switch to Owner view' : 'Switch to Staff App'}
+            </Button>
+          )}
           <Button
             variant="outline"
             className="danger-outline"
@@ -6519,3 +6765,240 @@ export const STAFF_HIDDEN_PAGES = new Set([
 
 export const FACE_EXPIRY_HOURS = FACE_ID_EXPIRY_MS / 3600000;
 export { Camera };
+
+export function MorningDailyCodeModal({
+  staffName,
+  onVerify,
+  onCancel,
+}: {
+  staffName: string;
+  onVerify: (code: string) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = code.trim();
+    if (!clean) return setErr("Enter today's shop code from the Owner app");
+    setErr('');
+    setBusy(true);
+    try {
+      const msg = await onVerify(clean);
+      if (msg) setErr(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Morning Verification" onClose={onCancel}>
+      <form className="owner-login-form" onSubmit={submit}>
+        <div className="face-card compact verified">
+          <div className="face-icon-ring verified">
+            <CheckCircle2 size={28} />
+          </div>
+          <b>Face ID Verified for {staffName} ✓</b>
+          <small>
+            Enter today&apos;s morning code shown inside the Store Owner app to
+            unlock Mobile POS.
+          </small>
+        </div>
+        <label>
+          Today&apos;s Owner Code
+          <input
+            required
+            autoFocus
+            inputMode="numeric"
+            value={code}
+            onChange={(e) => {
+              setCode(e.target.value);
+              setErr('');
+            }}
+            placeholder="Enter 4-digit morning code"
+          />
+        </label>
+        {err && (
+          <p role="alert" className="info-note auth-error">
+            {err}
+          </p>
+        )}
+        <div className="inline-actions" style={{ justifyContent: 'flex-end' }}>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            <KeyRound size={15} /> {busy ? 'Checking…' : 'Open Mobile POS'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function OwnerSecretCodeModal({
+  onVerify,
+  onCancel,
+}: {
+  onVerify: (secret: string) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [secret, setSecret] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = secret.trim();
+    if (clean.length < 4) return setErr('Enter your permanent Owner secret code');
+    setErr('');
+    setBusy(true);
+    try {
+      const msg = await onVerify(clean);
+      if (msg) setErr(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Owner Secret Code" onClose={onCancel}>
+      <form className="owner-login-form" onSubmit={submit}>
+        <p className="muted">
+          Enter your permanent Owner secret code to open the Owner workspace.
+        </p>
+        <label>
+          Permanent Owner Secret Code
+          <input
+            required
+            autoFocus
+            type="password"
+            value={secret}
+            onChange={(e) => {
+              setSecret(e.target.value);
+              setErr('');
+            }}
+            placeholder="Enter permanent secret code"
+          />
+        </label>
+        {err && (
+          <p role="alert" className="info-note auth-error">
+            {err}
+          </p>
+        )}
+        <div className="inline-actions" style={{ justifyContent: 'flex-end' }}>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            <ShieldCheck size={15} /> {busy ? 'Opening…' : 'Open Owner Section'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function OwnerRegisterStaffModal({
+  staffCount,
+  existingStaff,
+  onSubmit,
+  onCancel,
+}: {
+  staffCount: number;
+  existingStaff: StaffMember[];
+  onSubmit: (payload: {
+    name: string;
+    code: string;
+    phone: string;
+  }) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [code, setCode] = useState(
+    `STAFF-${String(staffCount + 1).padStart(3, '0')}`,
+  );
+  const [phone, setPhone] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = name.trim();
+    const cleanCode = code.trim().toUpperCase();
+    const cleanPhone = phone.trim();
+    if (cleanName.length < 2) return setErr('Enter staff full name');
+    if (cleanCode.length < 3) return setErr('Enter a valid staff code');
+    if (existingStaff.some((s) => s.code.toUpperCase() === cleanCode)) {
+      return setErr(`Staff code ${cleanCode} already exists`);
+    }
+    if (cleanPhone.length < 8) return setErr('Enter a valid mobile number');
+    setErr('');
+    setBusy(true);
+    try {
+      await onSubmit({ name: cleanName, code: cleanCode, phone: cleanPhone });
+    } catch (ex: any) {
+      setErr(ex?.message || 'Unable to enroll staff Face ID');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Register Staff & Enroll Face ID" onClose={onCancel}>
+      <form className="owner-login-form" onSubmit={handleSubmit}>
+        <p className="muted">
+          Enter staff details below, then scan all 5 face angles with the camera
+          to activate their Mobile POS login.
+        </p>
+        <label>
+          Full name
+          <input
+            required
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Enter staff name"
+          />
+        </label>
+        <div className="auth-two-col">
+          <label>
+            Staff code
+            <input
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="STAFF-001"
+            />
+          </label>
+          <label>
+            Mobile number
+            <input
+              required
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="10-digit mobile"
+            />
+          </label>
+        </div>
+        {err && (
+          <p role="alert" className="info-note auth-error">
+            {err}
+          </p>
+        )}
+        <div className="inline-actions" style={{ justifyContent: 'flex-end' }}>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            <ScanFace size={16} />{' '}
+            {busy ? 'Opening Camera…' : 'Continue to Face ID Scan'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

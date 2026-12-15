@@ -193,9 +193,10 @@ export const supabaseMappers = {
 export async function signInOwnerWithSupabase(
   email: string,
   password: string,
-): Promise<{ owner: OwnerAccount; accessToken: string }> {
+): Promise<{ owner: OwnerAccount; accessToken: string; refreshToken?: string }> {
   const authRes = await supabaseRequest<{
     access_token: string;
+    refresh_token?: string;
     user: { id: string; email?: string; user_metadata?: Record<string, any> };
   }>('/auth/v1/token?grant_type=password', {
     method: 'POST',
@@ -246,6 +247,7 @@ export async function signInOwnerWithSupabase(
 
   return {
     accessToken: authRes.access_token,
+    refreshToken: authRes.refresh_token,
     owner: row
       ? supabaseMappers.ownerFromRow(row)
       : {
@@ -268,11 +270,13 @@ export async function signUpOwnerWithSupabase(payload: {
 }): Promise<{
   owner: OwnerAccount;
   accessToken?: string;
+  refreshToken?: string;
   confirmationPending?: boolean;
 }> {
   let res: {
     access_token?: string;
-    session?: { access_token?: string } | null;
+    refresh_token?: string;
+    session?: { access_token?: string; refresh_token?: string } | null;
     user?: { id: string; email?: string } | null;
     id?: string;
     email?: string;
@@ -332,6 +336,7 @@ export async function signUpOwnerWithSupabase(payload: {
             phone: payload.phone,
           },
           accessToken: signedIn.accessToken,
+          refreshToken: signedIn.refreshToken,
           confirmationPending: false,
         };
       } catch {
@@ -345,6 +350,7 @@ export async function signUpOwnerWithSupabase(payload: {
 
   const userId = res.user?.id || res.id || '';
   const token = res.access_token || res.session?.access_token;
+  const refreshToken = res.refresh_token || res.session?.refresh_token;
   if (!token) {
     try {
       const signedIn = await signInOwnerWithSupabase(
@@ -354,6 +360,7 @@ export async function signUpOwnerWithSupabase(payload: {
       return {
         owner: signedIn.owner,
         accessToken: signedIn.accessToken,
+        refreshToken: signedIn.refreshToken,
         confirmationPending: false,
       };
     } catch (ex: any) {
@@ -400,6 +407,7 @@ export async function signUpOwnerWithSupabase(payload: {
 
   return {
     accessToken: token,
+    refreshToken,
     confirmationPending: false,
     owner: rows?.[0]
       ? supabaseMappers.ownerFromRow(rows[0])
@@ -940,6 +948,167 @@ export async function pushStaffAttendancePublic(
     return Boolean(res?.ok);
   } catch {
     return false;
+  }
+}
+
+export async function refreshOwnerSessionWithSupabase(
+  refreshToken: string,
+): Promise<{ accessToken: string; refreshToken: string; ownerId: string } | null> {
+  if (!isSupabaseConfigured() || !refreshToken) return null;
+  try {
+    const authRes = await supabaseRequest<{
+      access_token?: string;
+      refresh_token?: string;
+      user?: { id?: string };
+    }>('/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (!authRes?.access_token) return null;
+    return {
+      accessToken: authRes.access_token,
+      refreshToken: authRes.refresh_token || refreshToken,
+      ownerId: authRes.user?.id || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStoreAccessCodesPublic(
+  ownerId: string,
+  accessToken: string,
+  codes: {
+    ownerSecretCode?: string;
+    dailyStaffCode?: string;
+    dailyStaffCodeDate?: string;
+  },
+): Promise<boolean> {
+  if (!isSupabaseConfigured() || !ownerId || !accessToken) return false;
+  try {
+    const res = await supabaseRequest<{ ok?: boolean }>(
+      '/rest/v1/rpc/save_store_access_codes',
+      {
+        method: 'POST',
+        accessToken,
+        body: JSON.stringify({
+          p_owner_id: ownerId,
+          p_owner_secret_code: codes.ownerSecretCode ?? null,
+          p_daily_staff_code: codes.dailyStaffCode ?? null,
+          p_daily_staff_code_date: codes.dailyStaffCodeDate ?? null,
+        }),
+      },
+    );
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function getStoreAccessCodesPublic(
+  ownerId: string,
+  accessToken: string,
+): Promise<{
+  ownerSecretCode?: string;
+  dailyStaffCode?: string;
+  dailyStaffCodeDate?: string;
+} | null> {
+  if (!isSupabaseConfigured() || !ownerId || !accessToken) return null;
+  try {
+    const res = await supabaseRequest<{
+      ok?: boolean;
+      owner_secret_code?: string;
+      daily_staff_code?: string;
+      daily_staff_code_date?: string;
+    }>('/rest/v1/rpc/get_store_access_codes', {
+      method: 'POST',
+      accessToken,
+      body: JSON.stringify({ p_owner_id: ownerId }),
+    });
+    if (!res?.ok) return null;
+    return {
+      ownerSecretCode: res.owner_secret_code || '',
+      dailyStaffCode: res.daily_staff_code || '',
+      dailyStaffCodeDate: res.daily_staff_code_date || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyDailyStaffCodeRemote(
+  ownerId: string,
+  code: string,
+  dateStr: string,
+): Promise<{ checked: boolean; ok: boolean; hasCustom: boolean; ownerId?: string }> {
+  if (!isSupabaseConfigured()) {
+    return { checked: false, ok: false, hasCustom: false };
+  }
+  try {
+    const res = await supabaseRequest<{
+      ok?: boolean;
+      has_custom?: boolean;
+      owner_id?: string;
+    }>('/rest/v1/rpc/verify_daily_staff_code', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_owner_id: ownerId || '',
+        p_code: code.trim(),
+        p_date: dateStr,
+      }),
+    });
+    return {
+      checked: true,
+      ok: Boolean(res?.ok),
+      hasCustom: Boolean(res?.has_custom),
+      ownerId: res?.owner_id,
+    };
+  } catch {
+    return { checked: false, ok: false, hasCustom: false };
+  }
+}
+
+export async function verifyOwnerSecretCodeRemote(
+  ownerId: string,
+  secret: string,
+): Promise<{
+  checked: boolean;
+  ok: boolean;
+  ownerId?: string;
+  owner?: OwnerAccount;
+}> {
+  if (!isSupabaseConfigured()) {
+    return { checked: false, ok: false };
+  }
+  try {
+    const res = await supabaseRequest<{
+      ok?: boolean;
+      owner_id?: string;
+      owner?: { id?: string; name?: string; storeName?: string; email?: string; phone?: string };
+    }>('/rest/v1/rpc/verify_owner_secret_code', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_owner_id: ownerId || '',
+        p_secret: secret.trim(),
+      }),
+    });
+    return {
+      checked: true,
+      ok: Boolean(res?.ok),
+      ownerId: res?.owner_id,
+      owner: res?.owner?.id
+        ? {
+            id: res.owner.id,
+            name: res.owner.name || 'Store Owner',
+            storeName: res.owner.storeName || 'Kyntrix POS',
+            email: res.owner.email || '',
+            phone: res.owner.phone || '',
+            password: '',
+          }
+        : undefined,
+    };
+  } catch {
+    return { checked: false, ok: false };
   }
 }
 

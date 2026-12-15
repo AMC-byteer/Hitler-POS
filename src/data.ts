@@ -85,6 +85,9 @@ export type Settings = {
   logo: string;
   printer: string;
   currency: string;
+  ownerSecretCode?: string;
+  dailyStaffCode?: string;
+  dailyStaffCodeDate?: string;
 };
 export type State = {
   products: Product[];
@@ -143,6 +146,9 @@ export function seed(): State {
       logo: '',
       printer: '80mm',
       currency: 'INR',
+      ownerSecretCode: '',
+      dailyStaffCode: '',
+      dailyStaffCodeDate: '',
     },
   };
 }

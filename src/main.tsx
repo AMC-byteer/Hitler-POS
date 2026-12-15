@@ -42,6 +42,8 @@ import {
   Phone,
   ShieldCheck,
   AlertTriangle,
+  KeyRound,
+  Copy,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -97,6 +99,9 @@ import {
   LoginScreen,
   FaceIdReCheckInGate,
   FaceIdCameraModal,
+  MorningDailyCodeModal,
+  OwnerSecretCodeModal,
+  OwnerRegisterStaffModal,
   StaffMobileHome,
   StaffAttendanceView,
   ThreePriceReportTables,
@@ -116,7 +121,22 @@ import {
   fetchStoreStaffPublic,
   pushStaffEnrollmentPublic,
   pushStaffAttendancePublic,
+  refreshOwnerSessionWithSupabase,
+  saveStoreAccessCodesPublic,
+  getStoreAccessCodesPublic,
+  verifyDailyStaffCodeRemote,
 } from './lib/supabase';
+import {
+  generateRandomDailyCode,
+  getEffectiveDailyCode,
+  loadOwnerVault,
+  loadStaffDailyUnlock,
+  localDateKey,
+  matchesSecretCode,
+  needsMorningDailyCode,
+  saveOwnerVault,
+  saveStaffDailyUnlock,
+} from './lib/access-codes';
 import { getFaceTemplatePhoto, isCameraFaceCredential } from './lib/face-auth';
 import {
   buildWhatsAppReceiptText,
@@ -187,6 +207,102 @@ function App() {
       setFacePrompt({ mode, staff, resolve, reject });
     });
   }
+
+  const [dailyCodePrompt, setDailyCodePrompt] = useState<{
+    staff: StaffMember;
+    resolve: () => void;
+    reject: (err: Error) => void;
+  } | null>(null);
+  const [ownerSecretPrompt, setOwnerSecretPrompt] = useState(false);
+  const [ownerRegisterStaffOpen, setOwnerRegisterStaffOpen] = useState(false);
+
+  function promptMorningDailyCode(staff: StaffMember): Promise<void> {
+    return new Promise((resolve, reject) => {
+      setDailyCodePrompt({ staff, resolve, reject });
+    });
+  }
+
+  const extraAuthModalsEl = (
+    <>
+      {dailyCodePrompt && (
+        <MorningDailyCodeModal
+          staffName={dailyCodePrompt.staff.name}
+          onVerify={async (entered) => {
+            const today = localDateKey();
+            const fallbackCode = getEffectiveDailyCode(
+              db.settings,
+              activeOwnerId,
+              today,
+            );
+            const remote = await verifyDailyStaffCodeRemote(
+              activeOwnerId,
+              entered,
+              today,
+            );
+            const isValid = remote.hasCustom
+              ? remote.ok
+              : matchesSecretCode(entered, fallbackCode);
+            if (!isValid) {
+              return "Incorrect today's code. Ask Store Owner for the daily code shown in the Owner app.";
+            }
+            saveStaffDailyUnlock({
+              staffId: dailyCodePrompt.staff.id,
+              date: today,
+              code: entered.trim(),
+            });
+            const p = dailyCodePrompt;
+            setDailyCodePrompt(null);
+            p.resolve();
+            return null;
+          }}
+          onCancel={() => {
+            const p = dailyCodePrompt;
+            setDailyCodePrompt(null);
+            p.reject(new Error('Morning code entry was cancelled'));
+          }}
+        />
+      )}
+      {ownerSecretPrompt && (
+        <OwnerSecretCodeModal
+          onVerify={async (entered) => {
+            const vault = loadOwnerVault();
+            const known =
+              (db.settings.ownerSecretCode || '').trim() ||
+              (vault?.secretCode || '').trim();
+            if (!known) {
+              setOwnerSecretPrompt(false);
+              setOwnerSessionUnlocked(true);
+              setRole('Owner');
+              setPage('Settings');
+              notify('Set your Permanent Owner Secret Code in Settings.');
+              return null;
+            }
+            if (!matchesSecretCode(entered, known)) {
+              return 'Incorrect Owner permanent secret code.';
+            }
+            setOwnerSecretPrompt(false);
+            setOwnerSessionUnlocked(true);
+            setRole('Owner');
+            setPage('Dashboard');
+            notify('Switched to Owner section');
+            return null;
+          }}
+          onCancel={() => setOwnerSecretPrompt(false)}
+        />
+      )}
+      {ownerRegisterStaffOpen && (
+        <OwnerRegisterStaffModal
+          staffCount={db.staff.length}
+          existingStaff={db.staff}
+          onSubmit={async (payload) => {
+            setOwnerRegisterStaffOpen(false);
+            await handleStaffFaceSignUp(payload, true);
+          }}
+          onCancel={() => setOwnerRegisterStaffOpen(false)}
+        />
+      )}
+    </>
+  );
 
   const faceModalEl = facePrompt ? (
     <FaceIdCameraModal
@@ -286,6 +402,14 @@ function App() {
       return '';
     }
   });
+  const [ownerSessionUnlocked, setOwnerSessionUnlocked] = useState<boolean>(() => {
+    try {
+      const s = JSON.parse(sessionStorage.getItem('urban-pos-auth-v1') || '{}');
+      return Boolean(s.ownerUnlocked ?? (s.logged && s.role === 'Owner'));
+    } catch {
+      return false;
+    }
+  });
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [qrs, setQrs] = useState<Record<string, string>>({});
   const [scanError, setScanError] = useState('');
@@ -350,12 +474,42 @@ function App() {
         purchases: remote.purchases?.length ? remote.purchases : prev.purchases,
         movements: remote.movements?.length ? remote.movements : prev.movements,
         held: remote.held?.length ? remote.held : prev.held,
-        settings: remote.settings ?? prev.settings,
+        settings: remote.settings
+          ? {
+              ...prev.settings,
+              ...remote.settings,
+              ownerSecretCode: prev.settings.ownerSecretCode || '',
+              dailyStaffCode: prev.settings.dailyStaffCode || '',
+              dailyStaffCodeDate: prev.settings.dailyStaffCodeDate || '',
+            }
+          : prev.settings,
         sequence: remote.sequence ?? prev.sequence,
         };
         lastCloudSnapshot.current = JSON.stringify(next);
         return next;
       });
+    }
+    const cloudCodes = await getStoreAccessCodesPublic(ownerId, token);
+    if (cloudCodes && cloudSession.current.isCurrent(request)) {
+      setDb((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          ...(cloudCodes.ownerSecretCode
+            ? { ownerSecretCode: cloudCodes.ownerSecretCode }
+            : {}),
+          ...(cloudCodes.dailyStaffCodeDate
+            ? {
+                dailyStaffCode: cloudCodes.dailyStaffCode || '',
+                dailyStaffCodeDate: cloudCodes.dailyStaffCodeDate,
+              }
+            : {}),
+        },
+      }));
+      const vault = loadOwnerVault();
+      if (cloudCodes.ownerSecretCode && vault && vault.ownerId === ownerId) {
+        saveOwnerVault({ ...vault, secretCode: cloudCodes.ownerSecretCode });
+      }
     }
     // Display available tables, but never upload a partial or failed cloud snapshot.
     if (loadWarnings?.length) throw new Error(loadWarnings.join('\n'));
@@ -397,10 +551,11 @@ function App() {
           ownerId: activeOwnerId,
           staffId: activeStaffId,
           sbToken: logged ? sbToken : '',
+          ownerUnlocked: logged ? ownerSessionUnlocked : false,
         }),
       );
     } catch {}
-  }, [logged, role, activeOwnerId, activeStaffId, sbToken]);
+  }, [logged, role, activeOwnerId, activeStaffId, sbToken, ownerSessionUnlocked]);
 
   // Background sync to Supabase when authenticated
   useEffect(() => {
@@ -582,6 +737,25 @@ function App() {
     } else {
       await verifyStaffFaceId(staffMember);
     }
+
+    // Morning daily code check: right after Face ID verification, Staff must enter today's Owner code
+    const today = localDateKey();
+    const activeDailyCode = getEffectiveDailyCode(
+      db.settings,
+      activeOwnerId,
+      today,
+    );
+    if (
+      needsMorningDailyCode(
+        loadStaffDailyUnlock(),
+        updatedMember.id,
+        activeDailyCode,
+        today,
+      )
+    ) {
+      await promptMorningDailyCode(updatedMember);
+    }
+
     const now = Date.now();
     const newShift = createAttendanceSession(updatedMember, source, now);
     mutate((s) => {
@@ -599,6 +773,7 @@ function App() {
       };
     });
     setActiveStaffId(updatedMember.id);
+    setOwnerSessionUnlocked(false);
     setRole('Staff');
     setLogged(true);
     setNowMs(now);
@@ -658,11 +833,14 @@ function App() {
     notify(`Face ID reset for ${staffMember.name}. Ready for fresh enrollment.`);
   }
 
-  async function handleStaffFaceSignUp(payload: {
-    name: string;
-    code: string;
-    phone: string;
-  }) {
+  async function handleStaffFaceSignUp(
+    payload: {
+      name: string;
+      code: string;
+      phone: string;
+    },
+    stayAsOwner = false,
+  ) {
     const newId =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
@@ -683,16 +861,23 @@ function App() {
       enrolledMode: enrolled.mode,
     };
     const now = Date.now();
-    const newShift = createAttendanceSession(enrolledStaff, 'face-id', now);
+    const newShift = stayAsOwner
+      ? undefined
+      : createAttendanceSession(enrolledStaff, 'face-id', now);
     mutate((s) => ({
       ...s,
       staff: [enrolledStaff, ...s.staff],
-      attendance: [newShift, ...closeExpiredAttendance(s.attendance, now)],
+      attendance: newShift
+        ? [newShift, ...closeExpiredAttendance(s.attendance, now)]
+        : s.attendance,
     }));
-    setActiveStaffId(enrolledStaff.id);
-    setRole('Staff');
-    setLogged(true);
-    setNowMs(now);
+    if (!stayAsOwner) {
+      setActiveStaffId(enrolledStaff.id);
+      setOwnerSessionUnlocked(false);
+      setRole('Staff');
+      setLogged(true);
+      setNowMs(now);
+    }
     let syncedCloud = false;
     if (isSupabaseConfigured()) {
       if (sbToken && activeOwnerId) {
@@ -710,9 +895,11 @@ function App() {
       }
     }
     notify(
-      isSupabaseConfigured() && !syncedCloud
-        ? `Created locally for ${enrolledStaff.name}. Run supabase/staff_face_rpc.sql (or sign in as Owner once) to save in database.`
-        : `Staff account created & Face ID saved for ${enrolledStaff.name} · 5h shift started`,
+      stayAsOwner
+        ? `Staff ${enrolledStaff.name} registered with 5-angle Face ID ✓`
+        : isSupabaseConfigured() && !syncedCloud
+          ? `Created locally for ${enrolledStaff.name}. Run supabase/staff_face_rpc.sql (or sign in as Owner once) to save in database.`
+          : `Staff account created & Face ID saved for ${enrolledStaff.name}`,
     );
   }
 
@@ -1475,11 +1662,11 @@ function App() {
                 <th>Invoice</th>
                 <th>Customer</th>
                 <th>Date & time</th>
-                <th>Purchase price</th>
+                {!isStaff && <th>Purchase price</th>}
                 <th>MRP</th>
                 <th>Discount</th>
                 <th>After Discount</th>
-                <th>Profit amount</th>
+                {!isStaff && <th>Profit amount</th>}
                 <th>Payment</th>
                 <th>Status</th>
                 <th></th>
@@ -1522,17 +1709,19 @@ function App() {
                         })}
                       </small>
                     </td>
-                    <td>{money(a.purchasePrice)}</td>
+                    {!isStaff && <td>{money(a.purchasePrice)}</td>}
                     <td>{money(a.mrp)}</td>
                     <td className="amber">− {money(a.discount)}</td>
                     <td>
                       <b className="green">{money(a.afterDiscount)}</b>
                     </td>
-                    <td>
-                      <b className={a.profitAmount < 0 ? 'amber' : 'green'}>
-                        {money(a.profitAmount)}
-                      </b>
-                    </td>
+                    {!isStaff && (
+                      <td>
+                        <b className={a.profitAmount < 0 ? 'amber' : 'green'}>
+                          {money(a.profitAmount)}
+                        </b>
+                      </td>
+                    )}
                     <td>
                       <span className="payment-tag">{s.payment}</span>
                     </td>
@@ -1559,9 +1748,11 @@ function App() {
                       {list.length === 1 ? 'invoice' : 'invoices'})
                     </b>
                   </td>
-                  <td>
-                    <b>{money(saleTotals.purchasePrice)}</b>
-                  </td>
+                  {!isStaff && (
+                    <td>
+                      <b>{money(saleTotals.purchasePrice)}</b>
+                    </td>
+                  )}
                   <td>
                     <b>{money(saleTotals.mrp)}</b>
                   </td>
@@ -1571,15 +1762,17 @@ function App() {
                   <td>
                     <b className="green">{money(saleTotals.afterDiscount)}</b>
                   </td>
-                  <td>
-                    <b
-                      className={
-                        saleTotals.profitAmount < 0 ? 'amber' : 'green'
-                      }
-                    >
-                      {money(saleTotals.profitAmount)}
-                    </b>
-                  </td>
+                  {!isStaff && (
+                    <td>
+                      <b
+                        className={
+                          saleTotals.profitAmount < 0 ? 'amber' : 'green'
+                        }
+                      >
+                        {money(saleTotals.profitAmount)}
+                      </b>
+                    </td>
+                  )}
                   <td colSpan={3} />
                 </tr>
               </tfoot>
@@ -1637,10 +1830,12 @@ function App() {
                   </span>
                 </div>
                 <div className="mobile-metric-grid">
-                  <div>
-                    <small>Purchase</small>
-                    <b>{money(a.purchasePrice)}</b>
-                  </div>
+                  {!isStaff && (
+                    <div>
+                      <small>Purchase</small>
+                      <b>{money(a.purchasePrice)}</b>
+                    </div>
+                  )}
                   <div>
                     <small>MRP</small>
                     <b>{money(a.mrp)}</b>
@@ -1653,12 +1848,14 @@ function App() {
                     <small>After Disc</small>
                     <b className="green">{money(a.afterDiscount)}</b>
                   </div>
-                  <div>
-                    <small>Profit</small>
-                    <b className={a.profitAmount < 0 ? 'amber' : 'green'}>
-                      {money(a.profitAmount)}
-                    </b>
-                  </div>
+                  {!isStaff && (
+                    <div>
+                      <small>Profit</small>
+                      <b className={a.profitAmount < 0 ? 'amber' : 'green'}>
+                        {money(a.profitAmount)}
+                      </b>
+                    </div>
+                  )}
                 </div>
               </button>
             );
@@ -1675,10 +1872,12 @@ function App() {
                 </div>
               </div>
               <div className="mobile-metric-grid">
-                <div>
-                  <small>Purchase</small>
-                  <b>{money(saleTotals.purchasePrice)}</b>
-                </div>
+                {!isStaff && (
+                  <div>
+                    <small>Purchase</small>
+                    <b>{money(saleTotals.purchasePrice)}</b>
+                  </div>
+                )}
                 <div>
                   <small>MRP</small>
                   <b>{money(saleTotals.mrp)}</b>
@@ -1691,12 +1890,14 @@ function App() {
                   <small>After Disc</small>
                   <b className="green">{money(saleTotals.afterDiscount)}</b>
                 </div>
-                <div>
-                  <small>Profit</small>
-                  <b className={saleTotals.profitAmount < 0 ? 'amber' : 'green'}>
-                    {money(saleTotals.profitAmount)}
-                  </b>
-                </div>
+                {!isStaff && (
+                  <div>
+                    <small>Profit</small>
+                    <b className={saleTotals.profitAmount < 0 ? 'amber' : 'green'}>
+                      {money(saleTotals.profitAmount)}
+                    </b>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1978,6 +2179,64 @@ function App() {
     </>
   );
 
+  const activeDailyCode = getEffectiveDailyCode(
+    db.settings,
+    activeOwnerId,
+    localDateKey(nowMs),
+  );
+
+  function handleRegenerateDailyCode() {
+    const today = localDateKey();
+    const nextCode = generateRandomDailyCode(activeDailyCode);
+    mutate((s) => ({
+      ...s,
+      settings: {
+        ...s.settings,
+        dailyStaffCode: nextCode,
+        dailyStaffCodeDate: today,
+      },
+    }));
+    if (sbToken && activeOwnerId) {
+      void saveStoreAccessCodesPublic(activeOwnerId, sbToken, {
+        dailyStaffCode: nextCode,
+        dailyStaffCodeDate: today,
+      });
+    }
+    notify(`New today's Staff morning code: ${nextCode}`);
+  }
+
+  function handleCopyDailyCode() {
+    navigator.clipboard?.writeText(activeDailyCode).catch(() => {});
+    notify(`Copied today's code (${activeDailyCode})`);
+  }
+
+  function syncOwnerSecretCode(nextSecret: string, showToast = false) {
+    const clean = nextSecret.trim();
+    mutate((s) => ({
+      ...s,
+      settings: {
+        ...s.settings,
+        ownerSecretCode: clean,
+      },
+    }));
+    if (clean.length < 4) return;
+    const existingVault = loadOwnerVault();
+    if (currentOwner || existingVault) {
+      saveOwnerVault({
+        ownerId: activeOwnerId || existingVault?.ownerId || currentOwner?.id || '',
+        owner: currentOwner ?? existingVault!.owner,
+        secretCode: clean,
+        refreshToken: existingVault?.refreshToken,
+      });
+    }
+    if (sbToken && activeOwnerId) {
+      void saveStoreAccessCodesPublic(activeOwnerId, sbToken, {
+        ownerSecretCode: clean,
+      });
+    }
+    if (showToast) notify('Permanent Owner Secret Code saved');
+  }
+
   if (
     !logged ||
     (!isStaff && !currentOwner) ||
@@ -1987,7 +2246,12 @@ function App() {
       <>
         <LoginScreen
           db={db}
-          onOwnerLogin={(owner, accessToken) => {
+          activeOwnerId={activeOwnerId}
+          onOwnerLogin={(owner, accessToken, refreshToken) => {
+            const vault = loadOwnerVault();
+            const existingSecret =
+              (db.settings.ownerSecretCode || '').trim() ||
+              (vault?.secretCode || '').trim();
             if (owner) {
               mutate((s) => ({
                 ...s,
@@ -1999,16 +2263,69 @@ function App() {
                   : s.settings,
               }));
               setActiveOwnerId(owner.id);
+              saveOwnerVault({
+                ownerId: owner.id,
+                owner,
+                secretCode: existingSecret,
+                refreshToken: refreshToken || vault?.refreshToken,
+              });
             }
             if (accessToken) {
               setSbToken(accessToken);
             }
+            setOwnerSessionUnlocked(true);
+            setRole('Owner');
+            setPage(existingSecret ? 'Dashboard' : 'Settings');
+            setLogged(true);
+            notify(
+              existingSecret
+                ? `Signed in as ${owner?.name ?? 'Owner'}`
+                : `Signed in as ${owner?.name ?? 'Owner'} · Set your Permanent Secret Code below`,
+            );
+          }}
+          onOwnerSecretLogin={async (owner, refreshToken, secretCode) => {
+            let nextToken = '';
+            let nextRefresh = refreshToken;
+            let resolvedOwnerId = owner?.id || activeOwnerId;
+            if (refreshToken && isSupabaseConfigured()) {
+              const refreshed =
+                await refreshOwnerSessionWithSupabase(refreshToken);
+              if (refreshed?.accessToken) {
+                nextToken = refreshed.accessToken;
+                nextRefresh = refreshed.refreshToken;
+                if (refreshed.ownerId) resolvedOwnerId = refreshed.ownerId;
+              }
+            }
+            if (owner) {
+              mutate((s) => ({
+                ...s,
+                owners: s.owners.some((o) => o.id === owner.id)
+                  ? s.owners
+                  : [owner, ...s.owners],
+                settings: {
+                  ...s.settings,
+                  ...(owner.storeName ? { name: owner.storeName } : {}),
+                  ...(secretCode ? { ownerSecretCode: secretCode } : {}),
+                },
+              }));
+              setActiveOwnerId(resolvedOwnerId);
+              saveOwnerVault({
+                ownerId: resolvedOwnerId,
+                owner,
+                secretCode: secretCode || db.settings.ownerSecretCode || '',
+                refreshToken: nextRefresh,
+              });
+            }
+            if (nextToken) {
+              setSbToken(nextToken);
+            }
+            setOwnerSessionUnlocked(true);
             setRole('Owner');
             setPage('Dashboard');
             setLogged(true);
-            notify(`Signed in as ${owner?.name ?? 'Owner'}`);
+            notify(`Owner section unlocked (${owner?.name ?? 'Owner'})`);
           }}
-          onOwnerSignUp={(payload, accessToken) => {
+          onOwnerSignUp={(payload, accessToken, refreshToken) => {
             const newOwner: OwnerAccount = {
               id:
                 payload.id ||
@@ -2035,12 +2352,23 @@ function App() {
                 ...s.settings,
                 name: payload.storeName,
                 phone: payload.phone || s.settings.phone,
+                ownerSecretCode: payload.secretCode,
               },
             }));
             setActiveOwnerId(newOwner.id);
+            saveOwnerVault({
+              ownerId: newOwner.id,
+              owner: newOwner,
+              secretCode: payload.secretCode,
+              refreshToken,
+            });
             if (accessToken) {
               setSbToken(accessToken);
+              void saveStoreAccessCodesPublic(newOwner.id, accessToken, {
+                ownerSecretCode: payload.secretCode,
+              });
             }
+            setOwnerSessionUnlocked(true);
             setRole('Owner');
             setPage('Dashboard');
             setLogged(true);
@@ -2051,11 +2379,12 @@ function App() {
             setPage('Dashboard');
           }}
           onStaffFaceSignUp={async (payload) => {
-            await handleStaffFaceSignUp(payload);
-            setPage('Dashboard');
+            await handleStaffFaceSignUp(payload, true);
+            notify(`Staff ${payload.name} registered · Staff can now sign in with Face ID`);
           }}
         />
         {faceModalEl}
+        {extraAuthModalsEl}
       </>
     );
 
@@ -2223,35 +2552,35 @@ function App() {
                 })}
               </span>
             )}
-            <button
-              className="role-switch-chip"
-              title="Switch between Owner and Staff preview"
-              onClick={() => {
-                if (isStaff) {
-                  setRole('Owner');
-                  setPage('Dashboard');
-                  notify('Switched to Owner section (Laptop & Mobile)');
-                } else {
-                  if (!db.staff.some((s) => s.active)) {
-                    setPage('Staff & Attendance');
-                    return notify('Add a staff member first to open Staff App');
+            {(!isStaff || ownerSessionUnlocked) && (
+              <button
+                className="role-switch-chip"
+                title="Switch between Owner and Staff preview"
+                onClick={() => {
+                  if (isStaff) {
+                    setOwnerSecretPrompt(true);
+                  } else {
+                    if (!db.staff.some((s) => s.active)) {
+                      setPage('Staff & Attendance');
+                      return notify('Add a staff member first to open Staff App');
+                    }
+                    setRole('Staff');
+                    setPage('Dashboard');
+                    notify('Switched to Staff Mobile App section');
                   }
-                  setRole('Staff');
-                  setPage('Dashboard');
-                  notify('Switched to Staff Mobile App section');
-                }
-              }}
-            >
-              {isStaff ? (
-                <>
-                  <ShieldCheck size={14} /> Owner
-                </>
-              ) : (
-                <>
-                  <ScanFace size={14} /> Staff App
-                </>
-              )}
-            </button>
+                }}
+              >
+                {isStaff ? (
+                  <>
+                    <ShieldCheck size={14} /> Owner
+                  </>
+                ) : (
+                  <>
+                    <ScanFace size={14} /> Staff App
+                  </>
+                )}
+              </button>
+            )}
             <button
               className="icon-btn"
               aria-label="Toggle theme"
@@ -2404,6 +2733,41 @@ function App() {
 
               {page === 'Dashboard' && !isStaff && (
                 <>
+                  <div className="daily-code-card card" style={{ marginBottom: 18 }}>
+                    <div className="daily-code-left">
+                      <div className="live-icon">
+                        <KeyRound size={20} />
+                      </div>
+                      <div>
+                        <span className="badge">Today&apos;s Staff Morning Code</span>
+                        <div className="daily-code-digits">{activeDailyCode}</div>
+                        <small className="muted">
+                          Staff enter this code after Face ID scan to open the POS today.
+                          {!db.settings.ownerSecretCode && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="text-button"
+                                style={{ display: 'inline', minHeight: 0 }}
+                                onClick={() => setPage('Settings')}
+                              >
+                                Set Permanent Owner Secret Code →
+                              </button>
+                            </>
+                          )}
+                        </small>
+                      </div>
+                    </div>
+                    <div className="inline-actions">
+                      <Button variant="outline" onClick={handleCopyDailyCode}>
+                        <Copy size={15} /> Copy
+                      </Button>
+                      <Button variant="outline" onClick={handleRegenerateDailyCode}>
+                        <RefreshCw size={15} /> New code
+                      </Button>
+                    </div>
+                  </div>
                   <div className="welcome-strip">
                     <div className="live-icon">
                       <ShoppingBag size={20} />
@@ -3174,11 +3538,11 @@ function App() {
                               Invoice: s.id,
                               Date: s.date,
                               Customer: s.customer,
-                              Purchase_Price: a.purchasePrice,
+                              ...(!isStaff ? { Purchase_Price: a.purchasePrice } : {}),
                               MRP: a.mrp,
                               Discount: a.discount,
                               After_Discount_Sale_Amount: a.afterDiscount,
-                              Profit_Amount: a.profitAmount,
+                              ...(!isStaff ? { Profit_Amount: a.profitAmount } : {}),
                               Payment: s.payment,
                             };
                           }),
@@ -4127,6 +4491,10 @@ function App() {
                   onFaceCheckIn={handleFaceIdCheckIn}
                   onCheckOut={handleCheckOut}
                   onSimulateExpiry={handleSimulateFiveHourExpiry}
+                  dailyCode={activeDailyCode}
+                  onCopyDailyCode={handleCopyDailyCode}
+                  onRegenerateDailyCode={handleRegenerateDailyCode}
+                  onRegisterStaffWithFace={() => setOwnerRegisterStaffOpen(true)}
                 />
               )}
 
@@ -4170,6 +4538,23 @@ function App() {
                           />
                         </label>
                       ))}
+                      <label>
+                        Permanent Owner Secret Code (quick login)
+                        <input
+                          type="password"
+                          minLength={4}
+                          placeholder="Min 4 digits/chars (e.g. 2580)"
+                          value={db.settings.ownerSecretCode || ''}
+                          onChange={(e) =>
+                            syncOwnerSecretCode(e.target.value, false)
+                          }
+                          onBlur={(e) => {
+                            if (e.target.value.trim().length >= 4) {
+                              syncOwnerSecretCode(e.target.value, true);
+                            }
+                          }}
+                        />
+                      </label>
                       <label>
                         Next invoice number
                         <input
@@ -4399,6 +4784,7 @@ function App() {
                 <ProfileSection
                   db={db}
                   isStaff={isStaff}
+                  canSwitchToOwner={ownerSessionUnlocked}
                   currentStaff={currentStaff}
                   currentOwner={currentOwner}
                   activeShift={activeShift}
@@ -4407,8 +4793,7 @@ function App() {
                   onResetStaffFace={handleProfileResetFace}
                   onSwitchRole={() => {
                     if (isStaff) {
-                      setRole('Owner');
-                      setPage('Dashboard');
+                      setOwnerSecretPrompt(true);
                     } else {
                       if (!db.staff.some((s) => s.active)) {
                         setPage('Staff & Attendance');
@@ -4421,6 +4806,7 @@ function App() {
                   onOpenStaffAttendance={() => setPage('Staff & Attendance')}
                   onSignOut={() => {
                     setSbToken('');
+                    setOwnerSessionUnlocked(false);
                     setLogged(false);
                     setPage('Dashboard');
                   }}
@@ -5775,6 +6161,7 @@ function App() {
         </Modal>
       )}
       {faceModalEl}
+      {extraAuthModalsEl}
     </div>
   );
 }

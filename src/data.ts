@@ -437,7 +437,12 @@ export function buildItemSalesReport(products: Product[], sales: Sale[]) {
       profitAmount: salePrice - purchasePrice,
     });
   }
-  rows.sort((a, b) => b.soldQty - a.soldQty || a.name.localeCompare(b.name));
+  rows.sort(
+    (a, b) =>
+      b.soldQty - a.soldQty ||
+      a.name.localeCompare(b.name) ||
+      sizeRank(a.size) - sizeRank(b.size),
+  );
   const totals = rows.reduce(
     (acc, r) => ({
       stock: acc.stock + r.stock,
@@ -773,6 +778,18 @@ export function csv(rows: Record<string, any>[], name: string) {
   );
 }
 
+export const LETTER_SIZE_PRESETS = ['S', 'M', 'L', 'XL', 'XXL'] as const;
+export const NUMERIC_SIZE_PRESETS = [
+  '28',
+  '30',
+  '32',
+  '34',
+  '36',
+  '38',
+  '40',
+  '42',
+] as const;
+
 const SIZE_ORDER = [
   'XXS',
   'XS',
@@ -785,19 +802,14 @@ const SIZE_ORDER = [
   '3XL',
   '4XL',
   'FREE',
-  '28',
-  '30',
-  '32',
-  '34',
-  '36',
-  '38',
-  '40',
-  '42',
 ];
 
-function sizeRank(size: string): number {
-  const idx = SIZE_ORDER.indexOf(size.trim().toUpperCase());
-  return idx >= 0 ? idx : 999;
+export function sizeRank(size: string): number {
+  const clean = size.trim().toUpperCase();
+  const idx = SIZE_ORDER.indexOf(clean);
+  if (idx >= 0) return idx;
+  if (/^\d+(\.\d+)?$/.test(clean)) return 100 + Number(clean);
+  return 999;
 }
 
 export type ProductGroup = {

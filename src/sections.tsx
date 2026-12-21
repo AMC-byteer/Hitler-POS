@@ -43,6 +43,7 @@ import {
   formatWorked,
   money,
   saleAmounts,
+  sizeRank,
   workedMinutes,
   type AttendanceSession,
   type OwnerAccount,
@@ -4676,6 +4677,7 @@ export function ProductVerifiedView({
     (a, b) =>
       b.soldOnDate - a.soldOnDate ||
       a.product.name.localeCompare(b.product.name) ||
+      sizeRank(a.product.size) - sizeRank(b.product.size) ||
       a.product.size.localeCompare(b.product.size),
   );
 

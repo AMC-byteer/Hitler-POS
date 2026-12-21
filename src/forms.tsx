@@ -5,15 +5,21 @@ import { PurchaseQrPreview } from './PurchaseQrPreview';
 import { purchaseLabelQuantities, labelCopyCount } from './lib/purchase-labels';
 import { updatePurchaseDraft, purchaseBatchItems, type PurchaseDraft } from './lib/purchase-batch';
 import {
+  buildSizeRowsForSystem,
   cleanCatalogLabel,
   dedupeCategories,
+  detectSizeSystem,
   findDuplicateCategory,
   findDuplicateProductName,
   findDuplicateProductVariant,
   normalizeCatalogLabel,
+  type MultiSizeRow,
+  type SizeSystem,
 } from './lib/catalog-validation';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  LETTER_SIZE_PRESETS,
+  NUMERIC_SIZE_PRESETS,
   groupProductsByName,
   money,
   type State,
@@ -104,12 +110,41 @@ export function RecordForm({
   );
   const [customCategory, setCustomCategory] = useState('');
   const [productName, setProductName] = useState<string>(value?.name || '');
+  const existingSizesForGroup =
+    kind === 'product'
+      ? db.products
+          .filter(
+            (p) =>
+              normalizeCatalogLabel(p.name) ===
+              normalizeCatalogLabel(value?.name || productName),
+          )
+          .map((p) => p.size)
+      : [];
+  const initialSizeSystem: SizeSystem =
+    kind === 'product'
+      ? value?.size && /^\d+(\.\d+)?$/.test(String(value.size).trim())
+        ? 'numeric'
+        : detectSizeSystem(
+            value?.category || selectedCategory,
+            value?.name || '',
+            existingSizesForGroup,
+          )
+      : 'letter';
+  const [sizeSystem, setSizeSystem] = useState<SizeSystem>(initialSizeSystem);
+  const [sizeSystemTouched, setSizeSystemTouched] = useState(
+    Boolean(value?.id || value?.size),
+  );
   const [productSize, setProductSize] = useState<string>(
     value?.size !== undefined
       ? String(value.size)
       : value?.__addingSizeFor
         ? ''
-        : 'M',
+        : initialSizeSystem === 'numeric'
+          ? '32'
+          : 'M',
+  );
+  const [productSizeTouched, setProductSizeTouched] = useState(
+    Boolean(value?.id || value?.size || value?.__addingSizeFor),
   );
   const [productColor, setProductColor] = useState<string>(value?.color || '');
   const [productError, setProductError] = useState('');
@@ -137,15 +172,28 @@ export function RecordForm({
           { editingId: value?.id },
         )
       : null;
-  const [sizeRows, setSizeRows] = useState<
-    { size: string; enabled: boolean; stock: number }[]
-  >([
-    { size: 'S', enabled: true, stock: 5 },
-    { size: 'M', enabled: true, stock: 10 },
-    { size: 'L', enabled: true, stock: 10 },
-    { size: 'XL', enabled: true, stock: 5 },
-    { size: 'XXL', enabled: false, stock: 0 },
-  ]);
+  const [sizeRows, setSizeRows] = useState<MultiSizeRow[]>(() =>
+    buildSizeRowsForSystem(initialSizeSystem),
+  );
+  const applySizeSystem = (nextSystem: SizeSystem, manual = false) => {
+    if (manual) setSizeSystemTouched(true);
+    setSizeSystem(nextSystem);
+    setSizeRows(buildSizeRowsForSystem(nextSystem));
+    if (!productSizeTouched && !value?.id && !value?.__addingSizeFor) {
+      setProductSize(nextSystem === 'numeric' ? '32' : 'M');
+    }
+    setProductError('');
+  };
+  const maybeAutoSwitchSizeSystem = (cat: string, nameVal: string) => {
+    if (sizeSystemTouched || value?.id) return;
+    const catToCheck = cat === '__custom__' ? customCategory : cat;
+    const detected = detectSizeSystem(catToCheck, nameVal, existingSizesForGroup);
+    if (detected !== sizeSystem) {
+      applySizeSystem(detected, false);
+    }
+  };
+  const activeSizePresets =
+    sizeSystem === 'numeric' ? NUMERIC_SIZE_PRESETS : LETTER_SIZE_PRESETS;
   const [newSizeLabel, setNewSizeLabel] = useState('');
   const purchaseGroups =
     kind === 'purchase' ? groupProductsByName(db.products) : [];
@@ -448,7 +496,9 @@ export function RecordForm({
                 required
                 value={productName}
                 onChange={(e) => {
-                  setProductName(e.target.value);
+                  const val = e.target.value;
+                  setProductName(val);
+                  maybeAutoSwitchSizeSystem(selectedCategory, val);
                   setProductError('');
                 }}
               />
@@ -470,7 +520,9 @@ export function RecordForm({
                 name={selectedCategory === '__custom__' ? '_cat_mode' : 'category'}
                 value={selectedCategory}
                 onChange={(e) => {
-                  setSelectedCategory(e.target.value);
+                  const nextCat = e.target.value;
+                  setSelectedCategory(nextCat);
+                  maybeAutoSwitchSizeSystem(nextCat, productName);
                   setProductError('');
                 }}
               >
@@ -491,7 +543,16 @@ export function RecordForm({
                     placeholder="Enter new category name"
                     value={customCategory}
                     onChange={(e) => {
-                      setCustomCategory(e.target.value);
+                      const val = e.target.value;
+                      setCustomCategory(val);
+                      if (!sizeSystemTouched && !value?.id) {
+                        const detected = detectSizeSystem(
+                          val,
+                          productName,
+                          existingSizesForGroup,
+                        );
+                        if (detected !== sizeSystem) applySizeSystem(detected, false);
+                      }
                       setProductError('');
                     }}
                   />
@@ -504,6 +565,25 @@ export function RecordForm({
               )}
             </label>
             {field('brand', 'Brand (optional)', 'text', '', false, 'Optional')}
+            <div key="size-type" className="size-type-field">
+              <span>Size type</span>
+              <div className="size-system-toggle" role="group" aria-label="Size type">
+                <button
+                  type="button"
+                  className={sizeSystem === 'letter' ? 'active' : ''}
+                  onClick={() => applySizeSystem('letter', true)}
+                >
+                  Letter (S–XXL)
+                </button>
+                <button
+                  type="button"
+                  className={sizeSystem === 'numeric' ? 'active' : ''}
+                  onClick={() => applySizeSystem('numeric', true)}
+                >
+                  Digit / Waist (28–42)
+                </button>
+              </div>
+            </div>
             {!multiSize && (
               <label key="size">
                 Size
@@ -511,13 +591,46 @@ export function RecordForm({
                   name="size"
                   type="text"
                   required
-                  placeholder="e.g. M"
+                  placeholder={sizeSystem === 'numeric' ? 'e.g. 32' : 'e.g. M'}
                   value={productSize}
                   onChange={(e) => {
+                    setProductSizeTouched(true);
                     setProductSize(e.target.value);
                     setProductError('');
                   }}
                 />
+                <div className="size-quick-chips">
+                  {activeSizePresets.map((preset) => {
+                    const taken = Boolean(
+                      findDuplicateProductVariant(
+                        productName,
+                        preset,
+                        productColor,
+                        db.products,
+                        { editingId: value?.id },
+                      ),
+                    );
+                    const active =
+                      normalizeCatalogLabel(productSize) ===
+                      normalizeCatalogLabel(preset);
+                    return (
+                      <button
+                        type="button"
+                        key={preset}
+                        disabled={taken}
+                        className={active ? 'active' : ''}
+                        title={taken ? `${preset} already exists` : `Select size ${preset}`}
+                        onClick={() => {
+                          setProductSizeTouched(true);
+                          setProductSize(preset);
+                          setProductError('');
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
                 {liveDuplicateVariant && (
                   <small style={{ color: '#b91c1c', fontWeight: 600 }}>
                     Size "{liveDuplicateVariant.size}" already exists for "{liveDuplicateVariant.name}" (SKU: {liveDuplicateVariant.sku}).
@@ -575,10 +688,54 @@ export function RecordForm({
                       }
                     }}
                   />
-                  <b>Add multiple sizes at once (e.g. S, M, L, XL)</b>
+                  <b>
+                    Add multiple sizes at once (
+                    {sizeSystem === 'numeric'
+                      ? 'e.g. 28, 30, 32… 42'
+                      : 'e.g. S, M, L, XL'}
+                    )
+                  </b>
                 </label>
                 {multiSize && (
                   <>
+                    <div className="multi-size-head">
+                      <span>
+                        {sizeSystem === 'numeric'
+                          ? 'Waist / digit sizes (28–42)'
+                          : 'Letter sizes (S–XXL)'}
+                      </span>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSizeRows((prev) =>
+                              prev.map((row) =>
+                                findDuplicateProductVariant(
+                                  productName,
+                                  row.size,
+                                  productColor,
+                                  db.products,
+                                )
+                                  ? { ...row, enabled: false }
+                                  : { ...row, enabled: true },
+                              ),
+                            )
+                          }
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSizeRows((prev) =>
+                              prev.map((row) => ({ ...row, enabled: false })),
+                            )
+                          }
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
                     <div className="multi-size-grid">
                       {sizeRows.map((row, idx) => {
                         const existingRow = findDuplicateProductVariant(
@@ -623,7 +780,11 @@ export function RecordForm({
                     <div className="multi-size-add">
                       <input
                         type="text"
-                        placeholder="Custom size (e.g. 32 or 3XL)"
+                        placeholder={
+                          sizeSystem === 'numeric'
+                            ? 'Custom digit size (e.g. 29 or 44)'
+                            : 'Custom size (e.g. 3XL or 32)'
+                        }
                         value={newSizeLabel}
                         onChange={(e) => setNewSizeLabel(e.target.value)}
                       />

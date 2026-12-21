@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSizeRowsForSystem,
   cleanCatalogLabel,
   dedupeCategories,
+  detectSizeSystem,
   findDuplicateCategory,
   findDuplicateProductName,
   findDuplicateProductVariant,
@@ -10,6 +12,7 @@ import {
   mergeDuplicateProductVariants,
   normalizeCatalogLabel,
 } from './src/lib/catalog-validation.ts';
+import { groupProductsByName } from './src/data.ts';
 
 test('normalizeCatalogLabel treats Belt, belt, and spaced variants as equal', () => {
   assert.equal(normalizeCatalogLabel('Belt'), 'belt');
@@ -131,4 +134,36 @@ test('mergeDuplicateProductVariants combines duplicate M stock and removes extra
   assert.equal(nextState.products.find((p) => p.id === 'm2')?.stock, 10);
   assert.equal(nextState.purchases?.[0].productId, 'm2');
   assert.equal(nextState.movements?.[0].productId, 'm2');
+});
+
+test('detectSizeSystem and buildSizeRowsForSystem handle 28-42 digit sizes without S/M/L and sort numerically', () => {
+  assert.equal(detectSizeSystem('Jeans', 'Slim Pant'), 'numeric');
+  assert.equal(detectSizeSystem('General', 'Formal Trouser'), 'numeric');
+  assert.equal(detectSizeSystem('General', 'Cotton Item', ['30', '32']), 'numeric');
+  assert.equal(detectSizeSystem('Formal shirts', 'Checked Shirt'), 'letter');
+
+  const pantRows = buildSizeRowsForSystem('numeric');
+  assert.deepEqual(
+    pantRows.map((r) => r.size),
+    ['28', '30', '32', '34', '36', '38', '40', '42'],
+  );
+  assert.ok(pantRows.every((r) => r.enabled));
+
+  const letterRows = buildSizeRowsForSystem('letter');
+  assert.deepEqual(
+    letterRows.map((r) => r.size),
+    ['S', 'M', 'L', 'XL', 'XXL'],
+  );
+
+  // Numeric sizes including 29 and 44 sort in ascending numeric order across products
+  const grouped = groupProductsByName([
+    { id: '1', name: 'Denim Pant', category: 'Jeans', brand: '', size: '44', color: '', price: 1499, cost: 700, mrp: 1499, gst: 0, stock: 2, min: 1, sku: 'J-44', image: '', supplier: '', hsn: '' },
+    { id: '2', name: 'Denim Pant', category: 'Jeans', brand: '', size: '28', color: '', price: 1499, cost: 700, mrp: 1499, gst: 0, stock: 4, min: 1, sku: 'J-28', image: '', supplier: '', hsn: '' },
+    { id: '3', name: 'Denim Pant', category: 'Jeans', brand: '', size: '32', color: '', price: 1499, cost: 700, mrp: 1499, gst: 0, stock: 6, min: 1, sku: 'J-32', image: '', supplier: '', hsn: '' },
+    { id: '4', name: 'Denim Pant', category: 'Jeans', brand: '', size: '29', color: '', price: 1499, cost: 700, mrp: 1499, gst: 0, stock: 3, min: 1, sku: 'J-29', image: '', supplier: '', hsn: '' },
+  ]);
+  assert.deepEqual(
+    grouped[0].variants.map((v) => v.size),
+    ['28', '29', '32', '44'],
+  );
 });

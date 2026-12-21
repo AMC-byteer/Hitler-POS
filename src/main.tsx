@@ -95,6 +95,7 @@ import {
   enrollStaffFaceId,
   verifyStaffFaceId,
   formatRemaining,
+  sizeRank,
   type Product,
   type ProductGroup,
   type Line,
@@ -3238,7 +3239,16 @@ function App() {
                         >
                           {[
                             'All sizes',
-                            ...new Set(db.products.map((p) => p.size)),
+                            ...[
+                              ...new Set(
+                                db.products
+                                  .map((p) => p.size.trim())
+                                  .filter(Boolean),
+                              ),
+                            ].sort(
+                              (a, b) =>
+                                sizeRank(a) - sizeRank(b) || a.localeCompare(b),
+                            ),
                           ].map((v) => (
                             <option key={v}>{v}</option>
                           ))}

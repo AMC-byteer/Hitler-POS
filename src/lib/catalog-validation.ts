@@ -85,6 +85,52 @@ export function findDuplicateProductName(
   return null;
 }
 
+export type SizeSystem = 'letter' | 'numeric';
+
+const NUMERIC_SIZE_KEYWORD_RX =
+  /\b(jean|jeans|pant|pants|trouser|trousers|chino|chinos|short|shorts|jogger|joggers|track|lower|cargo|denim|waist)\b/i;
+
+/**
+ * Determine whether a product/category uses letter sizes (S–XXL) or numeric/digit
+ * sizes (28–42), checking existing product variants first, then category/name keywords.
+ */
+export function detectSizeSystem(
+  category: string,
+  productName: string,
+  existingSizes: string[] = [],
+): SizeSystem {
+  const cleanSizes = existingSizes.map((s) => String(s ?? '').trim()).filter(Boolean);
+  if (cleanSizes.some((s) => /^\d+(\.\d+)?$/.test(s))) {
+    return 'numeric';
+  }
+  if (
+    NUMERIC_SIZE_KEYWORD_RX.test(category || '') ||
+    NUMERIC_SIZE_KEYWORD_RX.test(productName || '')
+  ) {
+    return 'numeric';
+  }
+  return 'letter';
+}
+
+export type MultiSizeRow = { size: string; enabled: boolean; stock: number };
+
+export function buildSizeRowsForSystem(system: SizeSystem): MultiSizeRow[] {
+  if (system === 'numeric') {
+    return ['28', '30', '32', '34', '36', '38', '40', '42'].map((size) => ({
+      size,
+      enabled: true,
+      stock: 5,
+    }));
+  }
+  return [
+    { size: 'S', enabled: true, stock: 5 },
+    { size: 'M', enabled: true, stock: 10 },
+    { size: 'L', enabled: true, stock: 10 },
+    { size: 'XL', enabled: true, stock: 5 },
+    { size: 'XXL', enabled: false, stock: 0 },
+  ];
+}
+
 export type VariantLike = {
   id: string;
   name: string;

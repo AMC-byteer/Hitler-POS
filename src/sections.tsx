@@ -199,7 +199,6 @@ export function LoginScreen({
     setBusy(true);
     setFacePhase('scanning');
     try {
-      await new Promise((r) => setTimeout(r, 550));
       await action();
       setFacePhase('verified');
     } catch (e: any) {
@@ -6458,8 +6457,8 @@ export function FaceIdCameraModal({
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
-              width: { ideal: 640 },
-              height: { ideal: 480 },
+              width: { ideal: 480 },
+              height: { ideal: 360 },
             },
             audio: false,
           });
@@ -6512,8 +6511,8 @@ export function FaceIdCameraModal({
             const requiresTurn = pose.id !== 'center';
             const movedEnough =
               !requiresTurn ||
-              maxStepMotion >= 2.0 ||
-              (lastCapturedVec !== null && elapsed > 900);
+              maxStepMotion >= 1.4 ||
+              (lastCapturedVec !== null && elapsed > 350);
 
             if (!movedEnough) {
               setStatusMsg(pose.instruction);
@@ -6522,12 +6521,12 @@ export function FaceIdCameraModal({
 
             stableHits++;
             setStatusMsg(
-              stableHits < 4
-                ? `Reading ${pose.title.split('·')[1]?.trim() || 'face'} (${stableHits}/4)…`
+              stableHits < 2
+                ? `Reading ${pose.title.split('·')[1]?.trim() || 'face'} (${stableHits}/2)…`
                 : 'Angle captured ✓',
             );
 
-            if (stableHits >= 4) {
+            if (stableHits >= 2) {
               enrollPoses[pose.id] = analysis.descriptor;
               if (pose.id === 'center' || pose.id === 'confirm') {
                 enrollPhoto = captureFaceThumbnail(v) ?? enrollPhoto;
@@ -6552,16 +6551,16 @@ export function FaceIdCameraModal({
                 setStatusMsg('All 5 face positions locked with high security ✓');
                 setTimeout(() => {
                   if (!cancelled) onSuccess({ credentialId, mode: 'demo' });
-                }, 480);
+                }, 150);
               }
             }
           } else {
-            // Live verification mode (2 steps: center + liveness delta + multi-frame biometric check)
+            // Fast live verification mode (2 quick center captures + instant liveness check)
             if (currentIdx === 0) {
               verifySamples.push(analysis.descriptor);
               stableHits++;
-              setStatusMsg(`Scanning face (${stableHits}/3)…`);
-              if (stableHits >= 3) {
+              setStatusMsg(`Scanning face (${stableHits}/2)…`);
+              if (stableHits >= 2) {
                 currentIdx = 1;
                 setStepIdx(1);
                 stableHits = 0;
@@ -6570,7 +6569,7 @@ export function FaceIdCameraModal({
                 setStatusMsg(VERIFY_POSE_STEPS[1].instruction);
               }
             } else {
-              if (analysis.motionDelta >= 1.7 || Date.now() - stepStartedAt > 1200) {
+              if (analysis.motionDelta >= 1.1 || Date.now() - stepStartedAt > 350) {
                 livenessSeen = true;
               }
               if (!livenessSeen) {
@@ -6579,7 +6578,7 @@ export function FaceIdCameraModal({
               }
               verifySamples.push(analysis.descriptor);
               stableHits++;
-              if (stableHits >= 2) {
+              if (stableHits >= 1) {
                 const others = allStaff
                   .filter((o) => o.id !== staff.id)
                   .map((o) => ({ name: o.name, credentialId: o.credentialId }));
@@ -6615,7 +6614,7 @@ export function FaceIdCameraModal({
                         credentialId: nextCredentialId,
                         mode: 'demo',
                       });
-                  }, 450);
+                  }, 120);
                 } else {
                   setCamState('failed');
                   setStatusMsg(
@@ -6625,7 +6624,7 @@ export function FaceIdCameraModal({
               }
             }
           }
-        }, 160);
+        }, 65);
       } catch (err: any) {
         if (!cancelled) {
           setCamState('cam-error');

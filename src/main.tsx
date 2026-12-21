@@ -150,6 +150,7 @@ import {
   printElement,
   type LabelPrintLayout,
 } from './lib/print';
+import { BOLD_QR_OPTIONS, startFastQrScanner } from './lib/fast-qr-scanner';
 import './style.css';
 import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
 
@@ -1060,39 +1061,32 @@ function App() {
   });
 
   useEffect(() => {
+    if (page === 'New Billing' && !('BarcodeDetector' in window)) {
+      void import('@zxing/browser').catch(() => {});
+    }
+  }, [page]);
+
+  useEffect(() => {
     let disposed = false;
-    if (modal === 'scanner') {
+    if (modal === 'scanner' && video.current) {
       setScanError('');
-      import('@zxing/browser').then(({ BrowserMultiFormatReader }) => {
-        const reader = new BrowserMultiFormatReader();
-        return BrowserMultiFormatReader.listVideoInputDevices()
-          .then((devices) => {
-            if (!devices.length) throw Error();
-            return reader.decodeFromVideoDevice(
-              [...devices].sort(
-                (a, b) =>
-                  Number(/back|rear|environment/i.test(b.label)) -
-                  Number(/back|rear|environment/i.test(a.label)),
-              )[cameraIndex.current % devices.length].deviceId,
-              video.current!,
-              (result) => {
-                if (result && !disposed) {
-                  disposed = true;
-                  scan(result.getText());
-                }
-              },
-            );
-          })
-          .then((c) => {
-            if (disposed) c.stop();
-            else scanControl.current = c;
-          })
-          .catch(() =>
+      void startFastQrScanner(video.current, cameraIndex.current, (text) => {
+        if (!disposed) {
+          disposed = true;
+          scan(text);
+        }
+      })
+        .then((controls) => {
+          if (disposed) controls.stop();
+          else scanControl.current = controls;
+        })
+        .catch(() => {
+          if (!disposed) {
             setScanError(
               'Camera unavailable or permission denied. Allow camera access on HTTPS or use manual SKU entry.',
-            ),
-          );
-      });
+            );
+          }
+        });
     }
     return () => {
       disposed = true;
@@ -1110,12 +1104,7 @@ function App() {
           .filter((p) => selected.includes(p.id))
           .map(async (p) => [
             p.id,
-            await QRCode.toDataURL(p.sku, {
-              scale: 12,
-              margin: 4,
-              errorCorrectionLevel: 'M',
-              color: { dark: '#000000', light: '#ffffff' },
-            }),
+            await QRCode.toDataURL(p.sku, BOLD_QR_OPTIONS),
           ]),
       ).then((entries) => { if (active) setQrs(Object.fromEntries(entries)); })
         .catch(() => { if (active) { setQrs({}); notify('QR labels could not be generated. Please reopen the preview to retry.'); } })
@@ -1502,7 +1491,7 @@ function App() {
       orientation: pageW >= height ? 'landscape' : 'portrait',
       format: [pageW, height],
     });
-    const qrMm = height <= 32 ? 15 : height <= 42 ? 19 : 22;
+    const qrMm = height <= 32 ? 17.5 : height <= 42 ? 20.5 : 24;
 
     const drawLabelAt = (p: Product, ox: number) => {
       doc.setFontSize(7.5);
@@ -3469,12 +3458,7 @@ function App() {
                           variant="outline"
                           onClick={async () => {
                             const a = document.createElement('a');
-                            a.href = await QRCode.toDataURL(p.sku, {
-                              scale: 12,
-                              margin: 4,
-                              errorCorrectionLevel: 'M',
-                              color: { dark: '#000000', light: '#ffffff' },
-                            });
+                            a.href = await QRCode.toDataURL(p.sku, BOLD_QR_OPTIONS);
                             a.download = p.sku + '.png';
                             a.click();
                           }}

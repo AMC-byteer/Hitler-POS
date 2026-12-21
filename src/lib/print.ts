@@ -28,7 +28,7 @@ export function buildLabelPrintCss(
   layout: LabelPrintLayout = 'thermal-1up',
 ): string {
   const { width, height, widthMm, minHeightMm } = parseLabelDimensions(labelSize);
-  const qrMm = height <= 32 ? 16 : height <= 42 ? 20 : 24;
+  const qrMm = height <= 32 ? 18 : height <= 42 ? 21 : 25;
   if (layout === 'thermal-horizontal') return `
     @page { size: 102mm 25mm; margin: 0; }
     .labels-print { display: block; width: 102mm; margin: 0; padding: 0; }

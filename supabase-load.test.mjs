@@ -87,3 +87,25 @@ test('syncSnapshotToSupabase commits sales and products before sale_items and us
     assert.notEqual(uploadedBodies.sale_items[0].id,uploadedBodies.sale_items[1].id);
   }finally{globalThis.fetch=original;}
 });
+
+test('syncSnapshotToSupabase preserves existing cloud sale_items UUIDs so re-sync never duplicates lines',async()=>{
+  const original=globalThis.fetch;
+  let syncedItems=[];
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url).pathname.replace('/rest/v1/','');
+    if(path==='sale_items')syncedItems=JSON.parse(options.body);
+    return new Response('',{status:201});
+  };
+  try{
+    const prod={id:'prod-l',name:'CHECKED SHIRT',category:'Shirts',brand:'',size:'L',color:'',price:635,mrp:635,cost:300,gst:0,stock:7,min:5,sku:'KYN-L',image:'',supplier:'',hsn:''};
+    await syncSnapshotToSupabase('owner-123',{
+      products:[prod],staff:[],attendance:[],customers:[],suppliers:[],
+      sales:[{id:'INV-1001',date:'2026-12-21',customer:'Walk-in',items:[{id:'db-existing-uuid-1',product:prod,qty:1,discount:135}],mrpTotal:635,subtotal:635,discount:135,afterDiscount:500,tax:0,total:500,payment:'Cash',cashier:'Owner'}],
+      expenses:[],returns:[],purchases:[],movements:[],held:[],
+      settings:{name:'HITLER',address:'',phone:'',gstin:'',prefix:'INV',gst:0,inclusive:true,upi:'',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+      sequence:1002,
+    },'signed-owner-token');
+    assert.equal(syncedItems.length,1);
+    assert.equal(syncedItems[0].id,'db-existing-uuid-1');
+  }finally{globalThis.fetch=original;}
+});

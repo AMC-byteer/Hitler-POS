@@ -633,7 +633,7 @@ export async function syncSnapshotToSupabase(
           discount: l.discount,
           gst: l.product.gst,
           line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
-          id: saleItemUuid(s.id, idx),
+          id: l.id || saleItemUuid(s.id, idx),
         })),
       ),
     ),
@@ -741,6 +741,7 @@ export async function loadStoreFromSupabase(
         const unitMrp = Number(it.unit_mrp ?? unitPrice);
         const unitCost = Number(it.unit_cost ?? 0);
         return {
+          ...(it.id ? { id: String(it.id) } : {}),
           qty: Number(it.qty ?? 1),
           discount: Number(it.discount ?? 0),
           product: matched

@@ -24,7 +24,7 @@ export type Customer = {
   email: string;
   address: string;
 };
-export type Line = { product: Product; qty: number; discount: number };
+export type Line = { id?: string; product: Product; qty: number; discount: number };
 export type Sale = {
   id: string;
   date: string;

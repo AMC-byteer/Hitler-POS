@@ -220,7 +220,7 @@ if (!fs.existsSync(keystorePath)) {
   ]);
 }
 
-const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.13.apk');
+const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.14.apk');
 run(JAVA, [
   '-jar',
   path.join(TOOLS, 'lib', 'apksigner.jar'),
@@ -250,12 +250,12 @@ const sha256 = crypto.createHash('sha256').update(apkBytes).digest('hex');
 const metadata = {
   file: path.basename(apk),
   package: 'com.kyntrix.hitlerpos',
-  version: '1.0.13',
+  version: '1.0.14',
   minimum_android: '8.0 (API 26)',
   target_sdk: 35,
   website: 'https://hitler-pos.vercel.app/',
   client:
-    'Fix Android WebView camera autoplay & QR scanner modal ref mounting, fast QR & Face ID scanning',
+    'Fix deleted staff re-upload, sequence sale_items cloud sync, prevent duplicate sizes, add 28-42 digit sizes & multi QR quantity selector',
   sha256,
   bytes: apkBytes.length,
 };

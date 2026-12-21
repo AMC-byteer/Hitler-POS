@@ -137,6 +137,7 @@ import {
   getStoreAccessCodesPublic,
   verifyDailyStaffCodeRemote,
   deleteProductFromSupabase,
+  deleteStaffFromSupabase,
 } from './lib/supabase';
 import {
   generateRandomDailyCode,
@@ -4532,6 +4533,9 @@ function App() {
                             (a) => a.staffId !== st.id,
                           ),
                         }));
+                        if (isSupabaseConfigured() && sbToken && activeOwnerId) {
+                          void deleteStaffFromSupabase(activeOwnerId, st.id, sbToken);
+                        }
                         notify(`${st.name} removed`);
                       },
                     })

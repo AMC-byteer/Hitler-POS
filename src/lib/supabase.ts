@@ -1131,17 +1131,18 @@ export async function verifyOwnerSecretCodeRemote(
   }
 }
 
-export async function deleteProductFromSupabase(
+async function deleteRecordFromSupabase(
+  table: string,
   ownerId: string,
-  productId: string,
+  recordId: string,
   accessToken: string,
 ): Promise<boolean> {
-  if (!isSupabaseConfigured() || !ownerId || !productId || !accessToken) {
+  if (!isSupabaseConfigured() || !ownerId || !recordId || !accessToken) {
     return false;
   }
   try {
     await supabaseRequest(
-      `/rest/v1/products?owner_id=eq.${encodeURIComponent(ownerId)}&id=eq.${encodeURIComponent(productId)}`,
+      `/rest/v1/${table}?owner_id=eq.${encodeURIComponent(ownerId)}&id=eq.${encodeURIComponent(recordId)}`,
       {
         method: 'DELETE',
         accessToken,
@@ -1151,5 +1152,21 @@ export async function deleteProductFromSupabase(
   } catch {
     return false;
   }
+}
+
+export async function deleteProductFromSupabase(
+  ownerId: string,
+  productId: string,
+  accessToken: string,
+): Promise<boolean> {
+  return deleteRecordFromSupabase('products', ownerId, productId, accessToken);
+}
+
+export async function deleteStaffFromSupabase(
+  ownerId: string,
+  staffId: string,
+  accessToken: string,
+): Promise<boolean> {
+  return deleteRecordFromSupabase('staff_members', ownerId, staffId, accessToken);
 }
 

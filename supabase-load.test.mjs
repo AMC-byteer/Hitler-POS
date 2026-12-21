@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/lib/supabase.ts'],bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env':JSON.stringify({VITE_SUPABASE_URL:'https://cloud-test.invalid',VITE_SUPABASE_ANON_KEY:'test-public-key'})}});
-const {loadStoreFromSupabase,syncSnapshotToSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('fresh-device cloud load sends the Owner token to every table and retains core records if an optional table fails',async()=>{
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,options)=>{
@@ -107,5 +107,22 @@ test('syncSnapshotToSupabase preserves existing cloud sale_items UUIDs so re-syn
     },'signed-owner-token');
     assert.equal(syncedItems.length,1);
     assert.equal(syncedItems[0].id,'db-existing-uuid-1');
+  }finally{globalThis.fetch=original;}
+});
+
+test('deleteProductFromSupabase and deleteStaffFromSupabase issue owner-scoped DELETE requests',async()=>{
+  const original=globalThis.fetch;
+  const requests=[];
+  globalThis.fetch=async(url,options)=>{
+    requests.push({url:String(url),method:options.method,auth:options.headers.Authorization});
+    return new Response(null,{status:204});
+  };
+  try{
+    assert.equal(await deleteProductFromSupabase('owner-1','prod-1','tok-1'),true);
+    assert.equal(await deleteStaffFromSupabase('owner-1','staff-1','tok-1'),true);
+    assert.equal(requests[0].method,'DELETE');
+    assert.match(requests[0].url,/\/rest\/v1\/products\?owner_id=eq\.owner-1&id=eq\.prod-1/);
+    assert.equal(requests[1].method,'DELETE');
+    assert.match(requests[1].url,/\/rest\/v1\/staff_members\?owner_id=eq\.owner-1&id=eq\.staff-1/);
   }finally{globalThis.fetch=original;}
 });

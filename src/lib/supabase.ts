@@ -1112,3 +1112,25 @@ export async function verifyOwnerSecretCodeRemote(
   }
 }
 
+export async function deleteProductFromSupabase(
+  ownerId: string,
+  productId: string,
+  accessToken: string,
+): Promise<boolean> {
+  if (!isSupabaseConfigured() || !ownerId || !productId || !accessToken) {
+    return false;
+  }
+  try {
+    await supabaseRequest(
+      `/rest/v1/products?owner_id=eq.${encodeURIComponent(ownerId)}&id=eq.${encodeURIComponent(productId)}`,
+      {
+        method: 'DELETE',
+        accessToken,
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+

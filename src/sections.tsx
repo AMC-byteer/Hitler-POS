@@ -63,7 +63,11 @@ import {
   loadOwnerVault,
   matchesSecretCode,
 } from './lib/access-codes';
-import { dedupeCategories, normalizeCatalogLabel } from './lib/catalog-validation';
+import {
+  dedupeCategories,
+  findDuplicateVariantGroups,
+  normalizeCatalogLabel,
+} from './lib/catalog-validation';
 import { Button, Modal } from './ui';
 import {
   analyzeVideoFrame,
@@ -3148,6 +3152,7 @@ export function ProductGroupTables({
   onEdit,
   onDuplicate,
   onDelete,
+  onMergeDuplicates,
 }: {
   mode: 'Products' | 'Inventory';
   readOnly?: boolean;
@@ -3159,6 +3164,7 @@ export function ProductGroupTables({
   onEdit: (p: Product) => void;
   onDuplicate: (p: Product) => void;
   onDelete: (p: Product) => void;
+  onMergeDuplicates?: (groupName: string) => void;
 }) {
   const formatRange = (min: number, max: number) =>
     min === max ? money(min) : `${money(min)}–${money(max)}`;
@@ -3183,6 +3189,7 @@ export function ProductGroupTables({
           <tbody>
             {groups.map((g, idx) => {
               const isSelected = selectedKey === g.key;
+              const duplicateGroups = findDuplicateVariantGroups(g.variants);
               return (
                 <Fragment key={g.key}>
                   <tr
@@ -3256,12 +3263,22 @@ export function ProductGroupTables({
                               </small>
                             </div>
                             {!readOnly && (
-                              <Button
-                                variant="outline"
-                                onClick={() => onAddSize(g.variants[0])}
-                              >
-                                <Plus size={14} /> Add size
-                              </Button>
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                {duplicateGroups.length > 0 && onMergeDuplicates && (
+                                  <Button
+                                    variant="outline"
+                                    onClick={() => onMergeDuplicates(g.name)}
+                                  >
+                                    Merge duplicate {duplicateGroups.map((d) => d.size || 'size').join(', ')}
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="outline"
+                                  onClick={() => onAddSize(g.variants[0])}
+                                >
+                                  <Plus size={14} /> Add size
+                                </Button>
+                              </div>
                             )}
                           </div>
                           <table className="size-subtable">
@@ -3399,6 +3416,7 @@ export function ProductGroupTables({
       <div className="mobile-cards-only">
         {groups.map((g, idx) => {
           const isSelected = selectedKey === g.key;
+          const duplicateGroups = findDuplicateVariantGroups(g.variants);
           return (
             <div key={g.key} className="mobile-record-card">
               <button
@@ -3445,12 +3463,22 @@ export function ProductGroupTables({
                   <div className="mobile-size-head">
                     <b>Sizes & Quantities</b>
                     {!readOnly && (
-                      <Button
-                        variant="outline"
-                        onClick={() => onAddSize(g.variants[0])}
-                      >
-                        <Plus size={13} /> Add size
-                      </Button>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {duplicateGroups.length > 0 && onMergeDuplicates && (
+                          <Button
+                            variant="outline"
+                            onClick={() => onMergeDuplicates(g.name)}
+                          >
+                            Merge {duplicateGroups.map((d) => d.size || 'dup').join(', ')}
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          onClick={() => onAddSize(g.variants[0])}
+                        >
+                          <Plus size={13} /> Add size
+                        </Button>
+                      </div>
                     )}
                   </div>
                   {g.variants.map((v) => (

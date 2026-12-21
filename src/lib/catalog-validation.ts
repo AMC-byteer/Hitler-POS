@@ -84,3 +84,136 @@ export function findDuplicateProductName(
   }
   return null;
 }
+
+export type VariantLike = {
+  id: string;
+  name: string;
+  size: string;
+  color: string;
+  sku: string;
+  stock: number;
+};
+
+/**
+ * Return the existing product variant if `name` + `size` + `color` matches
+ * an existing row (case- and whitespace-insensitively), else null.
+ */
+export function findDuplicateProductVariant<T extends VariantLike>(
+  name: string,
+  size: string,
+  color: string,
+  products: T[],
+  options?: { editingId?: string },
+): T | null {
+  const nameKey = normalizeCatalogLabel(name);
+  const sizeKey = normalizeCatalogLabel(size);
+  const colorKey = normalizeCatalogLabel(color);
+  if (!nameKey || !sizeKey) return null;
+  for (const p of products) {
+    if (options?.editingId && p.id === options.editingId) continue;
+    if (
+      normalizeCatalogLabel(p.name) === nameKey &&
+      normalizeCatalogLabel(p.size) === sizeKey &&
+      normalizeCatalogLabel(p.color) === colorKey
+    ) {
+      return p;
+    }
+  }
+  return null;
+}
+
+export type DuplicateVariantGroup<T extends VariantLike> = {
+  size: string;
+  color: string;
+  keep: T;
+  duplicates: T[];
+  combinedStock: number;
+};
+
+/**
+ * Find any (size, color) buckets inside a product group that appear more than once.
+ * Keeps the row with highest stock (ties broken by earlier occurrence).
+ */
+export function findDuplicateVariantGroups<T extends VariantLike>(
+  variants: T[],
+): DuplicateVariantGroup<T>[] {
+  const buckets = new Map<string, T[]>();
+  for (const v of variants) {
+    const key = `${normalizeCatalogLabel(v.size)}::${normalizeCatalogLabel(v.color)}`;
+    const list = buckets.get(key) ?? [];
+    list.push(v);
+    buckets.set(key, list);
+  }
+  const groups: DuplicateVariantGroup<T>[] = [];
+  for (const list of buckets.values()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => (Number(b.stock) || 0) - (Number(a.stock) || 0));
+    const [keep, ...duplicates] = sorted;
+    const combinedStock = list.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0);
+    groups.push({
+      size: keep.size || duplicates[0]?.size || '',
+      color: keep.color || '',
+      keep,
+      duplicates,
+      combinedStock,
+    });
+  }
+  return groups;
+}
+
+/**
+ * Merge duplicate (size, color) variants within a product group, transferring stock and
+ * productId references into the kept variant and removing duplicate rows.
+ */
+export function mergeDuplicateProductVariants<
+  TProduct extends VariantLike,
+  TState extends {
+    products: TProduct[];
+    purchases?: { productId?: string; [k: string]: any }[];
+    movements?: { productId?: string; [k: string]: any }[];
+    returns?: { productId?: string; [k: string]: any }[];
+  },
+>(state: TState, groupName: string): {
+  nextState: TState;
+  removedIds: string[];
+  mergedGroups: DuplicateVariantGroup<TProduct>[];
+} {
+  const nameKey = normalizeCatalogLabel(groupName);
+  const groupVariants = state.products.filter((p) => normalizeCatalogLabel(p.name) === nameKey);
+  const mergedGroups = findDuplicateVariantGroups(groupVariants);
+  if (!mergedGroups.length) {
+    return { nextState: state, removedIds: [], mergedGroups: [] };
+  }
+  const replaceMap = new Map<string, string>();
+  const keepStockById = new Map<string, number>();
+  const removedSet = new Set<string>();
+  for (const g of mergedGroups) {
+    keepStockById.set(g.keep.id, g.combinedStock);
+    for (const dup of g.duplicates) {
+      removedSet.add(dup.id);
+      replaceMap.set(dup.id, g.keep.id);
+    }
+  }
+  const remapRef = <TRow extends { productId?: string }>(rows?: TRow[]): TRow[] | undefined =>
+    rows?.map((r) =>
+      r.productId && replaceMap.has(r.productId)
+        ? { ...r, productId: replaceMap.get(r.productId) }
+        : r,
+    );
+
+  const nextProducts = state.products
+    .filter((p) => !removedSet.has(p.id))
+    .map((p) => (keepStockById.has(p.id) ? { ...p, stock: keepStockById.get(p.id)! } : p));
+
+  return {
+    nextState: {
+      ...state,
+      products: nextProducts,
+      purchases: remapRef(state.purchases),
+      movements: remapRef(state.movements),
+      returns: remapRef(state.returns),
+    },
+    removedIds: [...removedSet],
+    mergedGroups,
+  };
+}

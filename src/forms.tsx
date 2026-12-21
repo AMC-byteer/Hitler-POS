@@ -9,6 +9,8 @@ import {
   dedupeCategories,
   findDuplicateCategory,
   findDuplicateProductName,
+  findDuplicateProductVariant,
+  normalizeCatalogLabel,
 } from './lib/catalog-validation';
 import {
   DEFAULT_PRODUCT_IMAGE,
@@ -102,6 +104,14 @@ export function RecordForm({
   );
   const [customCategory, setCustomCategory] = useState('');
   const [productName, setProductName] = useState<string>(value?.name || '');
+  const [productSize, setProductSize] = useState<string>(
+    value?.size !== undefined
+      ? String(value.size)
+      : value?.__addingSizeFor
+        ? ''
+        : 'M',
+  );
+  const [productColor, setProductColor] = useState<string>(value?.color || '');
   const [productError, setProductError] = useState('');
   const allowedProductGroup = value?.id ? value.name : value?.__addingSizeFor;
   const liveDuplicateProduct =
@@ -117,6 +127,16 @@ export function RecordForm({
       : null;
   const canMultiSize = kind === 'product' && !value?.id && !value?.size;
   const [multiSize, setMultiSize] = useState(false);
+  const liveDuplicateVariant =
+    kind === 'product' && !multiSize
+      ? findDuplicateProductVariant(
+          productName,
+          productSize,
+          productColor,
+          db.products,
+          { editingId: value?.id },
+        )
+      : null;
   const [sizeRows, setSizeRows] = useState<
     { size: string; enabled: boolean; stock: number }[]
   >([
@@ -280,7 +300,7 @@ export function RecordForm({
           }
           setProductError('');
           data.brand = String(data.brand ?? '').trim();
-          data.color = String(data.color ?? '').trim();
+          data.color = cleanCatalogLabel(productColor || data.color || '');
           data.supplier = String(data.supplier ?? '').trim();
           data.gst = 0;
           const rawMax = String(data.maxDiscount ?? '').trim();
@@ -291,12 +311,34 @@ export function RecordForm({
           data.image = image || db.products[0]?.image || DEFAULT_PRODUCT_IMAGE;
           if (multiSize) {
             const activeRows = sizeRows.filter(
-              (r) => r.enabled && r.size.trim(),
+              (r) =>
+                r.enabled &&
+                r.size.trim() &&
+                !findDuplicateProductVariant(
+                  cleanName,
+                  r.size,
+                  data.color,
+                  db.products,
+                ),
             );
-            if (!activeRows.length) return;
+            if (!activeRows.length) {
+              setProductError(
+                'Select at least one new size that does not already exist for this item.',
+              );
+              return;
+            }
+            const seenBatchSizes = new Set<string>();
+            for (const r of activeRows) {
+              const sk = normalizeCatalogLabel(r.size);
+              if (seenBatchSizes.has(sk)) {
+                setProductError(`Size "${r.size.trim()}" is listed more than once.`);
+                return;
+              }
+              seenBatchSizes.add(sk);
+            }
             const baseSku = String(data.sku || 'KYN').trim();
             const items = activeRows.map((r, i) => {
-              const cleanSize = r.size.trim();
+              const cleanSize = cleanCatalogLabel(r.size);
               const skuSuffix = cleanSize
                 .toUpperCase()
                 .replace(/[^A-Z0-9]/g, '');
@@ -314,6 +356,25 @@ export function RecordForm({
             onSave({ __multiSizes: true, items });
             return;
           }
+          const cleanSize = cleanCatalogLabel(productSize || data.size || '');
+          if (!cleanSize) {
+            setProductError('Enter a size.');
+            return;
+          }
+          const dupVariant = findDuplicateProductVariant(
+            cleanName,
+            cleanSize,
+            data.color,
+            db.products,
+            { editingId: value?.id },
+          );
+          if (dupVariant) {
+            setProductError(
+              `Size "${dupVariant.size}" already exists for "${dupVariant.name}" (SKU: ${dupVariant.sku}). Edit that row instead of creating it twice.`,
+            );
+            return;
+          }
+          data.size = cleanSize;
         }
         if (kind === 'purchase') {
           const rawDate =
@@ -443,8 +504,40 @@ export function RecordForm({
               )}
             </label>
             {field('brand', 'Brand (optional)', 'text', '', false, 'Optional')}
-            {!multiSize && field('size', 'Size', 'text', 'M')}
-            {field('color', 'Colour (optional)', 'text', '', false, 'Optional')}
+            {!multiSize && (
+              <label key="size">
+                Size
+                <input
+                  name="size"
+                  type="text"
+                  required
+                  placeholder="e.g. M"
+                  value={productSize}
+                  onChange={(e) => {
+                    setProductSize(e.target.value);
+                    setProductError('');
+                  }}
+                />
+                {liveDuplicateVariant && (
+                  <small style={{ color: '#b91c1c', fontWeight: 600 }}>
+                    Size "{liveDuplicateVariant.size}" already exists for "{liveDuplicateVariant.name}" (SKU: {liveDuplicateVariant.sku}).
+                  </small>
+                )}
+              </label>
+            )}
+            <label key="color">
+              Colour (optional)
+              <input
+                name="color"
+                type="text"
+                placeholder="Optional"
+                value={productColor}
+                onChange={(e) => {
+                  setProductColor(e.target.value);
+                  setProductError('');
+                }}
+              />
+            </label>
             {field('cost', 'Purchase price (₹)', 'number', 450)}
             {field('mrp', 'MRP (₹)', 'number', 1499)}
             {field(
@@ -462,36 +555,67 @@ export function RecordForm({
                   <input
                     type="checkbox"
                     checked={multiSize}
-                    onChange={(e) => setMultiSize(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setMultiSize(next);
+                      setProductError('');
+                      if (next) {
+                        setSizeRows((prev) =>
+                          prev.map((row) =>
+                            findDuplicateProductVariant(
+                              productName,
+                              row.size,
+                              productColor,
+                              db.products,
+                            )
+                              ? { ...row, enabled: false }
+                              : row,
+                          ),
+                        );
+                      }
+                    }}
                   />
                   <b>Add multiple sizes at once (e.g. S, M, L, XL)</b>
                 </label>
                 {multiSize && (
                   <>
                     <div className="multi-size-grid">
-                      {sizeRows.map((row, idx) => (
-                        <div
-                          key={row.size}
-                          className={`multi-size-row ${row.enabled ? 'active' : ''}`}
-                        >
-                          <label className="check-label">
-                            <input
-                              type="checkbox"
-                              checked={row.enabled}
-                              onChange={(e) =>
-                                setSizeRows((prev) =>
-                                  prev.map((x, i) =>
-                                    i === idx
-                                      ? { ...x, enabled: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            />
-                            <b>{row.size}</b>
-                          </label>
-                        </div>
-                      ))}
+                      {sizeRows.map((row, idx) => {
+                        const existingRow = findDuplicateProductVariant(
+                          productName,
+                          row.size,
+                          productColor,
+                          db.products,
+                        );
+                        const isChecked = row.enabled && !existingRow;
+                        return (
+                          <div
+                            key={row.size}
+                            className={`multi-size-row ${isChecked ? 'active' : ''}`}
+                          >
+                            <label className="check-label">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                disabled={Boolean(existingRow)}
+                                onChange={(e) =>
+                                  setSizeRows((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? { ...x, enabled: e.target.checked }
+                                        : x,
+                                    ),
+                                  )
+                                }
+                              />
+                              <b>{row.size}</b>
+                              {existingRow && (
+                                <small className="muted">Exists</small>
+                              )}
+                            </label>
+                          </div>
+                        );
+                      })}
                     </div>
                     <small className="muted">
                       Stock starts at 0 for each size — add stock via Purchase Entries or Inventory.
@@ -507,16 +631,29 @@ export function RecordForm({
                         type="button"
                         variant="outline"
                         onClick={() => {
-                          const s = newSizeLabel.trim();
+                          const s = cleanCatalogLabel(newSizeLabel);
                           if (!s) return;
+                          const existingRow = findDuplicateProductVariant(
+                            productName,
+                            s,
+                            productColor,
+                            db.products,
+                          );
+                          if (existingRow) {
+                            setProductError(
+                              `Size "${existingRow.size}" already exists for "${existingRow.name}" (SKU: ${existingRow.sku}).`,
+                            );
+                            return;
+                          }
+                          setProductError('');
                           if (
                             sizeRows.some(
-                              (r) => r.size.toLowerCase() === s.toLowerCase(),
+                              (r) => normalizeCatalogLabel(r.size) === normalizeCatalogLabel(s),
                             )
                           ) {
                             setSizeRows((prev) =>
                               prev.map((r) =>
-                                r.size.toLowerCase() === s.toLowerCase()
+                                normalizeCatalogLabel(r.size) === normalizeCatalogLabel(s)
                                   ? { ...r, enabled: true }
                                   : r,
                               ),

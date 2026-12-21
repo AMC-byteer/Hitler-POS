@@ -5,6 +5,9 @@ import {
   dedupeCategories,
   findDuplicateCategory,
   findDuplicateProductName,
+  findDuplicateProductVariant,
+  findDuplicateVariantGroups,
+  mergeDuplicateProductVariants,
   normalizeCatalogLabel,
 } from './src/lib/catalog-validation.ts';
 
@@ -73,4 +76,59 @@ test('findDuplicateProductName blocks duplicate new product names regardless of 
     }),
     null,
   );
+});
+
+test('findDuplicateProductVariant blocks duplicate sizes for the same product and colour', () => {
+  const products = [
+    { id: '1', name: 'CHECKED SHIRT', size: 'M', color: '', sku: 'URB-540480', stock: 8 },
+    { id: '2', name: 'CHECKED SHIRT', size: 'L', color: 'Blue', sku: 'KYN-1-L', stock: 4 },
+  ];
+
+  // Same name + same size + same colour is blocked (case/space-insensitive)
+  assert.equal(
+    findDuplicateProductVariant('checked  shirt', ' m ', '', products)?.id,
+    '1',
+  );
+  // Editing that same row does not conflict with itself
+  assert.equal(
+    findDuplicateProductVariant('CHECKED SHIRT', 'M', '', products, { editingId: '1' }),
+    null,
+  );
+  // Different size on same product is allowed
+  assert.equal(
+    findDuplicateProductVariant('CHECKED SHIRT', 'XL', '', products),
+    null,
+  );
+  // Different colour on same size is allowed
+  assert.equal(
+    findDuplicateProductVariant('CHECKED SHIRT', 'L', 'Black', products),
+    null,
+  );
+});
+
+test('mergeDuplicateProductVariants combines duplicate M stock and removes extra rows cleanly', () => {
+  const state = {
+    products: [
+      { id: 's', name: 'CHECKED SHIRT', size: 'S', color: '', sku: 'KYN-068936-S', stock: 0 },
+      { id: 'm1', name: 'CHECKED SHIRT', size: 'M', color: '', sku: 'KYN-068936-M', stock: 2 },
+      { id: 'm2', name: 'CHECKED SHIRT', size: 'M', color: '', sku: 'URB-540480', stock: 8 },
+      { id: 'l', name: 'CHECKED SHIRT', size: 'L', color: '', sku: 'KYN-068936-L', stock: 8 },
+    ],
+    purchases: [{ id: 'pur-1', productId: 'm1', quantity: 2 }],
+    movements: [{ id: 'mov-1', productId: 'm1', quantity: 2 }],
+    returns: [],
+  };
+
+  const dups = findDuplicateVariantGroups(state.products);
+  assert.equal(dups.length, 1);
+  assert.equal(dups[0].keep.id, 'm2');
+  assert.equal(dups[0].duplicates.length, 1);
+  assert.equal(dups[0].combinedStock, 10);
+
+  const { nextState, removedIds } = mergeDuplicateProductVariants(state, 'CHECKED SHIRT');
+  assert.deepEqual(removedIds, ['m1']);
+  assert.equal(nextState.products.length, 3);
+  assert.equal(nextState.products.find((p) => p.id === 'm2')?.stock, 10);
+  assert.equal(nextState.purchases?.[0].productId, 'm2');
+  assert.equal(nextState.movements?.[0].productId, 'm2');
 });

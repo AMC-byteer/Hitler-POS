@@ -72,6 +72,9 @@ import {
   cleanCatalogLabel,
   dedupeCategories,
   findDuplicateProductName,
+  findDuplicateProductVariant,
+  findDuplicateVariantGroups,
+  mergeDuplicateProductVariants,
   normalizeCatalogLabel,
 } from './lib/catalog-validation';
 import {
@@ -132,6 +135,7 @@ import {
   saveStoreAccessCodesPublic,
   getStoreAccessCodesPublic,
   verifyDailyStaffCodeRemote,
+  deleteProductFromSupabase,
 } from './lib/supabase';
 import {
   generateRandomDailyCode,
@@ -3303,9 +3307,53 @@ function App() {
                         ...p,
                         __addingSizeFor: p.name,
                         id: undefined,
-                        sku: p.sku + '-COPY',
+                        size: '',
+                        sku: `KYN-${Date.now().toString().slice(-6)}`,
                       })
                     }
+                    onMergeDuplicates={(groupName) => {
+                      const groupVariants = db.products.filter(
+                        (p) =>
+                          normalizeCatalogLabel(p.name) ===
+                          normalizeCatalogLabel(groupName),
+                      );
+                      const dupGroups = findDuplicateVariantGroups(groupVariants);
+                      if (!dupGroups.length) return;
+                      const detailLines = dupGroups
+                        .map(
+                          (d) =>
+                            `Size ${d.size || 'Std'}: combine ${[d.keep, ...d.duplicates].map((x) => `${x.stock} (${x.sku})`).join(' + ')} = ${d.combinedStock} pcs into SKU ${d.keep.sku}`,
+                        )
+                        .join(' · ');
+                      setConfirmDialog({
+                        title: `Merge duplicate ${dupGroups.map((d) => d.size).join(', ')} for ${groupName}?`,
+                        message:
+                          'Stock from duplicate size rows will be combined into one row and the extra row(s) will be removed.',
+                        detail: detailLines,
+                        tone: 'warn',
+                        confirmLabel: 'Merge & combine stock',
+                        onConfirm: () => {
+                          const { nextState, removedIds } =
+                            mergeDuplicateProductVariants(db, groupName);
+                          setDb(nextState);
+                          if (
+                            removedIds.length &&
+                            isSupabaseConfigured() &&
+                            sbToken &&
+                            activeOwnerId
+                          ) {
+                            for (const rid of removedIds) {
+                              void deleteProductFromSupabase(
+                                activeOwnerId,
+                                rid,
+                                sbToken,
+                              );
+                            }
+                          }
+                          notify(`Merged duplicate size rows for ${groupName}`);
+                        },
+                      });
+                    }}
                     onDelete={(p) => {
                       if (p.stock > 0) {
                         return setConfirmDialog({
@@ -3328,6 +3376,17 @@ function App() {
                             ...s,
                             products: s.products.filter((x) => x.id !== p.id),
                           }));
+                          if (
+                            isSupabaseConfigured() &&
+                            sbToken &&
+                            activeOwnerId
+                          ) {
+                            void deleteProductFromSupabase(
+                              activeOwnerId,
+                              p.id,
+                              sbToken,
+                            );
+                          }
                           notify(`${p.name} (${p.size}) deleted`);
                         },
                       });
@@ -5673,8 +5732,24 @@ function App() {
                     );
                     if (dupProduct)
                       return notify(`Product "${dupProduct}" already exists`);
+                    const dupVariant = items.find((it) =>
+                      findDuplicateProductVariant(
+                        it.name,
+                        it.size,
+                        it.color,
+                        db.products,
+                      ),
+                    );
+                    if (dupVariant)
+                      return notify(
+                        `Size "${dupVariant.size}" already exists for "${dupVariant.name}"`,
+                      );
                     const dupSku = items.find((it) =>
-                      db.products.some((p) => p.sku === it.sku),
+                      db.products.some(
+                        (p) =>
+                          normalizeCatalogLabel(p.sku) ===
+                          normalizeCatalogLabel(it.sku),
+                      ),
                     );
                     if (dupSku)
                       return notify(`SKU ${dupSku.sku} already exists`);
@@ -5698,9 +5773,23 @@ function App() {
                     );
                     if (dupProduct)
                       return notify(`Product "${dupProduct}" already exists`);
+                    const dupVariant = findDuplicateProductVariant(
+                      cleanName,
+                      data.size || '',
+                      data.color || '',
+                      db.products,
+                      { editingId: edit?.id },
+                    );
+                    if (dupVariant)
+                      return notify(
+                        `Size "${dupVariant.size}" already exists for "${dupVariant.name}"`,
+                      );
                     if (
                       db.products.some(
-                        (p) => p.sku === data.sku && p.id !== edit?.id,
+                        (p) =>
+                          normalizeCatalogLabel(p.sku) ===
+                            normalizeCatalogLabel(data.sku || '') &&
+                          p.id !== edit?.id,
                       )
                     )
                       return notify('This SKU already exists');

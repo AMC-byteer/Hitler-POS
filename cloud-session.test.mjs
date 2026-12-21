@@ -76,3 +76,17 @@ test('cleared Supabase store wipes cached tables when cloud load has no warnings
   assert.deepEqual(partialWarning.staff, []);
   assert.deepEqual(partialWarning.sales, []);
 });
+test('reconcileRemoteStore preserves local sale items if cloud sale header arrived without sale_items', () => {
+  const prod = { id: 'p1', name: 'CHECKED SHIRT', category: 'Shirts', brand: '', size: 'L', color: '', price: 635, cost: 300, mrp: 635, gst: 0, stock: 7, min: 5, sku: 'KYN-L', image: '', supplier: '', hsn: '' };
+  const prev = {
+    ...seed(),
+    products: [prod],
+    sales: [{ id: 'INV-1001', date: '2026-12-21T08:09:00Z', customer: '9544469453', items: [{ product: prod, qty: 1, discount: 135 }], mrpTotal: 635, subtotal: 635, discount: 135, afterDiscount: 500, tax: 0, total: 500, payment: 'Cash', cashier: 'Store Owner' }],
+  };
+  const next = reconcileRemoteStore(prev, {
+    products: [prod],
+    sales: [{ id: 'INV-1001', date: '2026-12-21T08:09:00Z', customer: '9544469453', items: [], mrpTotal: 635, subtotal: 635, discount: 135, afterDiscount: 500, tax: 0, total: 500, payment: 'Cash', cashier: 'Store Owner' }],
+  }, []);
+  assert.equal(next.sales[0].items.length, 1);
+  assert.equal(next.sales[0].items[0].product.cost, 300);
+});

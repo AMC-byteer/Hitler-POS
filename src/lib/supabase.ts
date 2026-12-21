@@ -490,6 +490,7 @@ export async function syncSnapshotToSupabase(
         })
       : Promise.resolve();
 
+  // Phase 1: independent parent entities
   await Promise.all([
     upsert(
       'products',
@@ -507,19 +508,6 @@ export async function syncSnapshotToSupabase(
         face_enrolled: st.faceEnrolled,
         credential_id: st.credentialId ?? null,
         enrolled_mode: st.enrolledMode ?? null,
-      })),
-    ),
-    upsert(
-      'attendance_sessions',
-      state.attendance.map((a) => ({
-        id: a.id,
-        owner_id: ownerId,
-        staff_id: a.staffId,
-        staff_name: a.staffName,
-        check_in: a.checkIn,
-        check_out: a.checkOut,
-        expires_at: a.expiresAt,
-        source: a.source,
       })),
     ),
     upsert(
@@ -546,38 +534,6 @@ export async function syncSnapshotToSupabase(
       })),
     ),
     upsert(
-      'sales',
-      state.sales.map((s) => supabaseMappers.saleToRow(s, ownerId)),
-    ),
-    upsert(
-      'sale_items',
-      state.sales.flatMap((s) =>
-        s.items.map((l, idx) => ({
-          sale_id: s.id,
-          product_id: l.product.id || null,
-          product_name: l.product.name,
-          sku: l.product.sku,
-          size: l.product.size,
-          color: l.product.color,
-          qty: l.qty,
-          unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
-          unit_price: l.product.price,
-          unit_cost: l.product.cost ?? 0,
-          discount: l.discount,
-          gst: l.product.gst,
-          line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
-          id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`.replace(
-            /^00000000/,
-            Array.from(s.id)
-              .map((ch) => ch.charCodeAt(0).toString(16).padStart(2, '0'))
-              .join('')
-              .slice(-8)
-              .padStart(8, '0'),
-          ),
-        })),
-      ),
-    ),
-    upsert(
       'expenses',
       state.expenses.map((e) => ({
         id: e.id,
@@ -589,24 +545,34 @@ export async function syncSnapshotToSupabase(
       })),
     ),
     upsert(
-      'returns',
-      state.returns.map((r) => ({
-        id: r.id,
+      'held_bills',
+      state.held.map((h) => ({
+        id: h.id,
         owner_id: ownerId,
-        invoice: r.invoice,
-        date: r.date,
-        product_id: r.productId ?? null,
-        product: r.product,
-        sku: r.sku ?? '',
-        qty: r.qty,
-        reason: r.reason ?? '',
-        refund: r.refund ?? 0,
-        mrp: r.mrp ?? 0,
-        discount: r.discount ?? 0,
-        sale_price: r.salePrice ?? 0,
-        sellable: r.sellable !== false,
-        method: r.method ?? 'Cash',
+        customer: h.customer,
+        items: h.items,
       })),
+    ),
+  ]);
+
+  // Phase 2: tables referencing products, staff_members, or customers
+  await Promise.all([
+    upsert(
+      'attendance_sessions',
+      state.attendance.map((a) => ({
+        id: a.id,
+        owner_id: ownerId,
+        staff_id: a.staffId,
+        staff_name: a.staffName,
+        check_in: a.checkIn,
+        check_out: a.checkOut,
+        expires_at: a.expiresAt,
+        source: a.source,
+      })),
+    ),
+    upsert(
+      'sales',
+      state.sales.map((s) => supabaseMappers.saleToRow(s, ownerId)),
     ),
     upsert(
       'purchases',
@@ -636,13 +602,59 @@ export async function syncSnapshotToSupabase(
         date: m.date,
       })),
     ),
+  ]);
+
+  const saleItemUuid = (saleId: string, idx: number) => {
+    let h = 2166136261;
+    for (let i = 0; i < saleId.length; i++) {
+      h ^= saleId.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const prefix = (h >>> 0).toString(16).padStart(8, '0');
+    return `${prefix}-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`;
+  };
+
+  // Phase 3: child tables referencing sales (must run after sales commit so FK & RLS pass)
+  await Promise.all([
     upsert(
-      'held_bills',
-      state.held.map((h) => ({
-        id: h.id,
+      'sale_items',
+      state.sales.flatMap((s) =>
+        s.items.map((l, idx) => ({
+          sale_id: s.id,
+          product_id: l.product.id || null,
+          product_name: l.product.name,
+          sku: l.product.sku,
+          size: l.product.size,
+          color: l.product.color,
+          qty: l.qty,
+          unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
+          unit_price: l.product.price,
+          unit_cost: l.product.cost ?? 0,
+          discount: l.discount,
+          gst: l.product.gst,
+          line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
+          id: saleItemUuid(s.id, idx),
+        })),
+      ),
+    ),
+    upsert(
+      'returns',
+      state.returns.map((r) => ({
+        id: r.id,
         owner_id: ownerId,
-        customer: h.customer,
-        items: h.items,
+        invoice: r.invoice,
+        date: r.date,
+        product_id: r.productId ?? null,
+        product: r.product,
+        sku: r.sku ?? '',
+        qty: r.qty,
+        reason: r.reason ?? '',
+        refund: r.refund ?? 0,
+        mrp: r.mrp ?? 0,
+        discount: r.discount ?? 0,
+        sale_price: r.salePrice ?? 0,
+        sellable: r.sellable !== false,
+        method: r.method ?? 'Cash',
       })),
     ),
   ]);
@@ -727,10 +739,16 @@ export async function loadStoreFromSupabase(
         const matched = it.product_id ? byId.get(String(it.product_id)) : undefined;
         const unitPrice = Number(it.unit_price ?? it.unit_mrp ?? 0);
         const unitMrp = Number(it.unit_mrp ?? unitPrice);
+        const unitCost = Number(it.unit_cost ?? 0);
         return {
           qty: Number(it.qty ?? 1),
           discount: Number(it.discount ?? 0),
-          product: matched ?? {
+          product: matched
+            ? {
+                ...matched,
+                cost: matched.cost > 0 ? matched.cost : unitCost,
+              }
+            : {
             id: String(it.product_id ?? it.sku ?? it.id),
             name: String(it.product_name ?? 'Item'),
             category: 'General',
@@ -739,7 +757,7 @@ export async function loadStoreFromSupabase(
             color: String(it.color ?? ''),
             price: unitPrice,
             mrp: unitMrp,
-            cost: Number(it.unit_cost ?? 0),
+            cost: unitCost,
             gst: Number(it.gst ?? 0),
             stock: 0,
             min: 0,

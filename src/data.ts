@@ -290,7 +290,10 @@ export function totals(items: Line[], discount: number, inclusive: boolean) {
   };
 }
 
-export function saleAmounts(sale: Sale) {
+export function saleAmounts(sale: Sale, products?: Product[]) {
+  const prodCostById = products
+    ? new Map(products.map((p) => [p.id, p.cost ?? 0]))
+    : null;
   const mrp =
     sale.mrpTotal ??
     sale.items.reduce(
@@ -310,7 +313,13 @@ export function saleAmounts(sale: Sale) {
     );
   const discount = Math.max(0, mrp - afterDiscount);
   const purchasePrice = Math.round(
-    sale.items.reduce((sum, l) => sum + (l.product.cost ?? 0) * l.qty, 0),
+    sale.items.reduce((sum, l) => {
+      const unitCost =
+        (l.product.cost ?? 0) > 0
+          ? l.product.cost
+          : (prodCostById?.get(l.product.id) ?? l.product.cost ?? 0);
+      return sum + unitCost * l.qty;
+    }, 0),
   );
   const profitAmount = Math.round(afterDiscount - purchasePrice);
   return {

@@ -67,9 +67,14 @@ export function reconcileRemoteStore(
   const nextProducts = productsFailed
     ? prev.products
     : (remote.products ?? []);
+  const localSalesById = new Map(prev.sales.map((s) => [s.id, s]));
   const nextSales = tableFailed(loadWarnings, 'sales')
     ? prev.sales
-    : (remote.sales ?? []);
+    : (remote.sales ?? []).map((rs) => {
+        if (rs.items?.length) return rs;
+        const localMatch = localSalesById.get(rs.id);
+        return localMatch?.items?.length ? { ...rs, items: localMatch.items } : rs;
+      });
   const nextCategories = productsFailed
     ? prev.categories
     : !loadWarnings.length && !nextProducts.length && !nextSales.length

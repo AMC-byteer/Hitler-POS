@@ -55,3 +55,35 @@ test('purchase archive retrieves older years beyond a server-limited first page'
     assert.equal(result.purchases.at(-1).date,'2021-07-14');assert.deepEqual(result.loadWarnings,[]);
   }finally{globalThis.fetch=original;}
 });
+
+test('syncSnapshotToSupabase commits sales and products before sale_items and uses unique item UUIDs',async()=>{
+  const original=globalThis.fetch;
+  const order=[];
+  const uploadedBodies={};
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url).pathname.replace('/rest/v1/','');
+    order.push(path);
+    uploadedBodies[path]=JSON.parse(options.body);
+    return new Response('',{status:201});
+  };
+  try{
+    const itemA={id:'prod-l',name:'CHECKED SHIRT',category:'Formal shirts',brand:'',size:'L',color:'',price:635,mrp:635,cost:300,gst:0,stock:7,min:5,sku:'KYN-068936-L',image:'',supplier:'',hsn:''};
+    await syncSnapshotToSupabase('owner-123',{
+      products:[itemA],
+      staff:[],attendance:[],customers:[{id:'c1',name:'9544469453',phone:'9544469453',email:'',address:''}],suppliers:[],
+      sales:[
+        {id:'INV-10001',date:'2026-12-21T08:09:00Z',customer:'9544469453',items:[{product:itemA,qty:1,discount:135}],mrpTotal:635,subtotal:635,discount:135,afterDiscount:500,tax:0,total:500,payment:'Cash',cashier:'Store Owner'},
+        {id:'INV-21001',date:'2026-12-21T08:15:00Z',customer:'9544469453',items:[{product:itemA,qty:1,discount:0}],mrpTotal:635,subtotal:635,discount:0,afterDiscount:635,tax:0,total:635,payment:'UPI',cashier:'Store Owner'},
+      ],
+      expenses:[],returns:[{id:'ret-1',invoice:'INV-10001',date:'2026-12-21',productId:'prod-l',product:'CHECKED SHIRT',qty:1}],purchases:[],movements:[],held:[],
+      settings:{name:'HITLER',address:'',phone:'',gstin:'',prefix:'INV',gst:0,inclusive:true,upi:'',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+      sequence:1003,
+    },'signed-owner-token');
+    assert.ok(order.indexOf('products')<order.indexOf('sales'));
+    assert.ok(order.indexOf('sales')<order.indexOf('sale_items'));
+    assert.ok(order.indexOf('sales')<order.indexOf('returns'));
+    assert.equal(uploadedBodies.sale_items.length,2);
+    assert.equal(uploadedBodies.sale_items[0].unit_cost,300);
+    assert.notEqual(uploadedBodies.sale_items[0].id,uploadedBodies.sale_items[1].id);
+  }finally{globalThis.fetch=original;}
+});

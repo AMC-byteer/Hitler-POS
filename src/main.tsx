@@ -1179,6 +1179,7 @@ function App() {
         movements: [
           ...cart.map((l) => ({
             id: crypto.randomUUID(),
+            productId: l.product.id,
             date: sale.date,
             product: l.product.name,
             quantity: -l.qty,
@@ -1286,15 +1287,14 @@ function App() {
   const sales = db.sales.filter((s) => dateMatches(s.date)),
     filteredReturns = db.returns.filter((r) => dateMatches(r.date)),
     revenue = sales.reduce((a, s) => a + s.total, 0),
-    salesMrp = sales.reduce((a, s) => a + saleAmounts(s).mrp, 0),
-    salesDiscount = sales.reduce((a, s) => a + saleAmounts(s).discount, 0),
+    salesMrp = sales.reduce((a, s) => a + saleAmounts(s, db.products).mrp, 0),
+    salesDiscount = sales.reduce((a, s) => a + saleAmounts(s, db.products).discount, 0),
     salesAfterDiscount = sales.reduce(
-      (a, s) => a + saleAmounts(s).afterDiscount,
+      (a, s) => a + saleAmounts(s, db.products).afterDiscount,
       0,
     ),
     salesPurchaseAmount = sales.reduce(
-      (a, s) =>
-        a + s.items.reduce((n, l) => n + (l.product.cost ?? 0) * l.qty, 0),
+      (a, s) => a + saleAmounts(s, db.products).purchasePrice,
       0,
     ),
     soldUnitsCount = sales.reduce(
@@ -1310,7 +1310,7 @@ function App() {
         a +
         s.total -
         s.tax -
-        s.items.reduce((n, l) => n + l.product.cost * l.qty, 0),
+        saleAmounts(s, db.products).purchasePrice,
       0,
     ),
     expense = db.expenses
@@ -1594,7 +1594,7 @@ function App() {
   function saleTable(list: Sale[]) {
     const saleTotals = list.reduce(
       (acc, s) => {
-        const a = saleAmounts(s);
+        const a = saleAmounts(s, db.products);
         acc.purchasePrice += a.purchasePrice;
         acc.mrp += a.mrp;
         acc.discount += a.discount;
@@ -1632,7 +1632,7 @@ function App() {
             </thead>
             <tbody>
               {list.map((s, idx) => {
-                const a = saleAmounts(s);
+                const a = saleAmounts(s, db.products);
                 return (
                   <tr
                     key={s.id}
@@ -2281,7 +2281,11 @@ function App() {
             setRole('Owner');
             setPage('Dashboard');
             setLogged(true);
-            notify(`Owner section unlocked (${owner?.name ?? 'Owner'})`);
+            notify(
+              !nextToken && isSupabaseConfigured()
+                ? `Unlocked (${owner?.name ?? 'Owner'}) · Sign in with Email once to resume cloud sync`
+                : `Owner section unlocked (${owner?.name ?? 'Owner'})`,
+            );
           }}
           onOwnerSignUp={(payload, accessToken, refreshToken) => {
             const newOwner: OwnerAccount = {
@@ -3582,7 +3586,7 @@ function App() {
                       onClick={() =>
                         csv(
                           filteredSales.map((s, idx) => {
-                            const a = saleAmounts(s);
+                            const a = saleAmounts(s, db.products);
                             return {
                               Sl_No: idx + 1,
                               Invoice: s.id,

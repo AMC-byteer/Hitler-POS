@@ -152,7 +152,12 @@ import {
 } from './lib/print';
 import { BOLD_QR_OPTIONS, startFastQrScanner } from './lib/fast-qr-scanner';
 import './style.css';
-import { CloudSession, cloudErrorMessage } from './lib/cloud-session';
+import {
+  CloudSession,
+  cloudErrorMessage,
+  reconcilePublicStaffDirectory,
+  reconcileRemoteStore,
+} from './lib/cloud-session';
 
 const RecordForm = lazy(() =>
   import('./forms').then((m) => ({ default: m.RecordForm })),
@@ -455,37 +460,7 @@ function App() {
     );
     {
       setDb((prev) => {
-        const next = {
-        ...prev,
-        ...remote,
-        products: remote.products?.length ? remote.products : prev.products,
-        categories: dedupeCategories([
-          ...(prev.categories ?? []),
-          ...(remote.categories ?? []),
-        ]),
-        staff: remote.staff?.length ? remote.staff : prev.staff,
-        attendance: remote.attendance?.length
-          ? remote.attendance
-          : prev.attendance,
-        suppliers: remote.suppliers?.length ? remote.suppliers : prev.suppliers,
-        customers: remote.customers?.length ? remote.customers : prev.customers,
-        sales: remote.sales?.length ? remote.sales : prev.sales,
-        returns: remote.returns?.length ? remote.returns : prev.returns,
-        expenses: remote.expenses?.length ? remote.expenses : prev.expenses,
-        purchases: remote.purchases?.length ? remote.purchases : prev.purchases,
-        movements: remote.movements?.length ? remote.movements : prev.movements,
-        held: remote.held?.length ? remote.held : prev.held,
-        settings: remote.settings
-          ? {
-              ...prev.settings,
-              ...remote.settings,
-              ownerSecretCode: prev.settings.ownerSecretCode || '',
-              dailyStaffCode: prev.settings.dailyStaffCode || '',
-              dailyStaffCodeDate: prev.settings.dailyStaffCodeDate || '',
-            }
-          : prev.settings,
-        sequence: remote.sequence ?? prev.sequence,
-        };
+        const next = reconcileRemoteStore(prev, remote, loadWarnings, dedupeCategories);
         lastCloudSnapshot.current = JSON.stringify(next);
         return next;
       });
@@ -499,12 +474,8 @@ function App() {
           ...(cloudCodes.ownerSecretCode
             ? { ownerSecretCode: cloudCodes.ownerSecretCode }
             : {}),
-          ...(cloudCodes.dailyStaffCodeDate
-            ? {
-                dailyStaffCode: cloudCodes.dailyStaffCode || '',
-                dailyStaffCodeDate: cloudCodes.dailyStaffCodeDate,
-              }
-            : {}),
+          dailyStaffCode: cloudCodes.dailyStaffCode || '',
+          dailyStaffCodeDate: cloudCodes.dailyStaffCodeDate || '',
         },
       }));
       const vault = loadOwnerVault();
@@ -579,7 +550,7 @@ function App() {
     return () => clearTimeout(timer);
   }, [db, logged, sbToken, activeOwnerId, cloudStatus]);
 
-  // Load & reconcile staff directory + Face IDs when no Owner token is active (Staff mobile device)
+  // Load authoritative staff directory + Face IDs when no Owner token is active (Staff mobile device)
   useEffect(() => {
     if (!isSupabaseConfigured() || sbToken) return;
     let active = true;
@@ -588,33 +559,7 @@ function App() {
       if (res.ownerId && res.ownerId !== activeOwnerId) {
         setActiveOwnerId(res.ownerId);
       }
-      const remoteByCode = new Map(
-        res.staff.map((st) => [st.code.toUpperCase(), st]),
-      );
-      setDb((prev) => {
-        const mergedStaff = [...res.staff];
-        for (const localSt of prev.staff) {
-          if (!remoteByCode.has(localSt.code.toUpperCase())) {
-            mergedStaff.push(localSt);
-            if (isCameraFaceCredential(localSt.credentialId)) {
-              const latestOpen = prev.attendance.find(
-                (a) => a.staffId === localSt.id && !a.checkOut,
-              );
-              void pushStaffEnrollmentPublic(res.ownerId, localSt, latestOpen);
-            }
-          }
-        }
-        const remoteAttIds = new Set(res.attendance.map((a) => a.id));
-        const mergedAtt = [
-          ...res.attendance,
-          ...prev.attendance.filter((a) => !remoteAttIds.has(a.id)),
-        ];
-        return {
-          ...prev,
-          staff: mergedStaff,
-          attendance: mergedAtt,
-        };
-      });
+      setDb((prev) => reconcilePublicStaffDirectory(prev, res));
     });
     return () => {
       active = false;

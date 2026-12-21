@@ -1,3 +1,5 @@
+import type { AttendanceSession, StaffMember, State } from '../data';
+
 /** Prevent a fresh device from writing its empty cache before cloud hydration. */
 export class CloudSession {
   generation = 0;
@@ -43,4 +45,98 @@ export async function readCloudTable<T>(name: string, read: () => Promise<T[]>, 
     warnings.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   }
+}
+
+function tableFailed(loadWarnings: string[], table: string): boolean {
+  const rx = new RegExp(`(^|/)${table}(:|$|\\s)`, 'i');
+  return loadWarnings.some((w) => rx.test(w));
+}
+
+/**
+ * Reconcile a full Supabase pull with cached local state.
+ * Successfully loaded cloud tables are authoritative (even when empty, e.g. after a DB wipe);
+ * only a table whose fetch warned falls back to the cached local array.
+ */
+export function reconcileRemoteStore(
+  prev: State,
+  remote: Partial<State>,
+  loadWarnings: string[] = [],
+  normalizeCategories: (items: string[]) => string[] = (items) => [...new Set(items)],
+): State {
+  const productsFailed = tableFailed(loadWarnings, 'products');
+  const nextProducts = productsFailed
+    ? prev.products
+    : (remote.products ?? []);
+  const nextSales = tableFailed(loadWarnings, 'sales')
+    ? prev.sales
+    : (remote.sales ?? []);
+  const nextCategories = productsFailed
+    ? prev.categories
+    : !loadWarnings.length && !nextProducts.length && !nextSales.length
+      ? normalizeCategories(remote.categories ?? [])
+      : normalizeCategories([
+          ...(prev.categories ?? []),
+          ...(remote.categories ?? []),
+        ]);
+
+  return {
+    ...prev,
+    ...remote,
+    products: nextProducts,
+    categories: nextCategories,
+    staff: tableFailed(loadWarnings, 'staff_members')
+      ? prev.staff
+      : (remote.staff ?? []),
+    attendance: tableFailed(loadWarnings, 'attendance_sessions')
+      ? prev.attendance
+      : (remote.attendance ?? []),
+    suppliers: tableFailed(loadWarnings, 'suppliers')
+      ? prev.suppliers
+      : (remote.suppliers ?? []),
+    customers: tableFailed(loadWarnings, 'customers')
+      ? prev.customers
+      : (remote.customers ?? []),
+    sales: nextSales,
+    returns: tableFailed(loadWarnings, 'returns')
+      ? prev.returns
+      : (remote.returns ?? []),
+    expenses: tableFailed(loadWarnings, 'expenses')
+      ? prev.expenses
+      : (remote.expenses ?? []),
+    purchases: tableFailed(loadWarnings, 'purchases')
+      ? prev.purchases
+      : (remote.purchases ?? []),
+    movements: tableFailed(loadWarnings, 'stock_movements')
+      ? prev.movements
+      : (remote.movements ?? []),
+    held: tableFailed(loadWarnings, 'held_bills')
+      ? prev.held
+      : (remote.held ?? []),
+    settings: remote.settings
+      ? {
+          ...prev.settings,
+          ...remote.settings,
+          ownerSecretCode: prev.settings.ownerSecretCode || '',
+          dailyStaffCode: prev.settings.dailyStaffCode || '',
+          dailyStaffCodeDate: prev.settings.dailyStaffCodeDate || '',
+        }
+      : prev.settings,
+    sequence: remote.sequence ?? prev.sequence,
+  };
+}
+
+/**
+ * Reconcile the public Staff Login directory against Supabase.
+ * Supabase is authoritative whenever the RPC responds so cleared or deleted staff
+ * are removed from local cache instead of being re-uploaded on next page load.
+ */
+export function reconcilePublicStaffDirectory(
+  prev: State,
+  remote: { staff: StaffMember[]; attendance: AttendanceSession[] },
+): State {
+  return {
+    ...prev,
+    staff: Array.isArray(remote.staff) ? remote.staff : [],
+    attendance: Array.isArray(remote.attendance) ? remote.attendance : [],
+  };
 }

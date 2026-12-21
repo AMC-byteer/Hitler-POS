@@ -60,7 +60,14 @@ import {
   Cell,
 } from 'recharts';
 import QRCode from 'qrcode';
-import { purchaseLabelQuantities, labelCopyCount, expandLabelCopies } from './lib/purchase-labels';
+import {
+  purchaseLabelQuantities,
+  labelCopyCount,
+  expandLabelCopies,
+  defaultLabelQuantities,
+  updateLabelQuantity,
+  applyQuantityToAllLabels,
+} from './lib/purchase-labels';
 import {
   cleanCatalogLabel,
   dedupeCategories,
@@ -363,6 +370,7 @@ function App() {
   const [expSearch, setExpSearch] = useState('');
   const [payFilter, setPayFilter] = useState('All payments');
   const [selected, setSelected] = useState<string[]>([]);
+  const [qrQuantities, setQrQuantities] = useState<Record<string, number>>({});
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
   const [labelQrLoading, setLabelQrLoading] = useState(false);
   const [labelSize, setLabelSize] = useState('50 × 25 mm');
@@ -1395,7 +1403,7 @@ function App() {
   async function exportLabelsPDF(openPrintPreview = false) {
     const labelList = expandLabelCopies(
       db.products.filter((p) => selected.includes(p.id)),
-      purchaseLabelBatch ?? Object.fromEntries(selected.map((id) => [id, 1])),
+      purchaseLabelBatch ?? defaultLabelQuantities(selected, qrQuantities),
     );
     if (!labelList.length) return;
     // Open synchronously while the click still has user activation.
@@ -3374,24 +3382,28 @@ function App() {
                       </Button>
                       <Button
                         onClick={() => {
-                          setPurchaseLabelBatch(null);
-                          selected.length ? setModal('labels') : notify('Select at least one product');
+                          if (!selected.length) return notify('Select at least one product');
+                          setPurchaseLabelBatch(defaultLabelQuantities(selected, qrQuantities));
+                          setModal('labels');
                         }}
                       >
-                        <Printer size={17} /> Print labels ({selected.length})
+                        <Printer size={17} /> Print labels ({labelCopyCount(defaultLabelQuantities(selected, qrQuantities))})
                       </Button>
                     </div>
                   </section>
                   <div className="management-grid">
-                    {db.products.map((p) => (
+                    {db.products.map((p) => {
+                      const isChecked = selected.includes(p.id);
+                      const cardQty = qrQuantities[p.id] ?? 1;
+                      return (
                       <div
                         key={p.id}
-                        className={`card qr-product ${selected.includes(p.id) ? 'checked' : ''}`}
+                        className={`card qr-product ${isChecked ? 'checked' : ''}`}
                       >
                         <label className="check-label">
                           <input
                             type="checkbox"
-                            checked={selected.includes(p.id)}
+                            checked={isChecked}
                             onChange={() =>
                               setSelected((a) =>
                                 a.includes(p.id)
@@ -3411,6 +3423,43 @@ function App() {
                             alt={`QR code for ${p.sku}`}
                           />
                         )}
+                        {isChecked && (
+                          <div className="qr-qty-row">
+                            <span>Copies</span>
+                            <div className="label-qty-stepper">
+                              <button
+                                type="button"
+                                aria-label={`Decrease QR copies for ${p.name}`}
+                                onClick={() =>
+                                  setQrQuantities((q) => updateLabelQuantity(q, p.id, cardQty - 1))
+                                }
+                              >
+                                <Minus size={13} />
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                aria-label={`QR copies for ${p.name}`}
+                                value={cardQty}
+                                onChange={(e) =>
+                                  setQrQuantities((q) =>
+                                    updateLabelQuantity(q, p.id, Number(e.target.value)),
+                                  )
+                                }
+                              />
+                              <button
+                                type="button"
+                                aria-label={`Increase QR copies for ${p.name}`}
+                                onClick={() =>
+                                  setQrQuantities((q) => updateLabelQuantity(q, p.id, cardQty + 1))
+                                }
+                              >
+                                <Plus size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         <Button
                           variant="outline"
                           onClick={async () => {
@@ -3423,7 +3472,8 @@ function App() {
                           <Download size={15} /> Download QR
                         </Button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </>
               )}
@@ -5340,18 +5390,30 @@ function App() {
         </Modal>
       )}
 
-      {modal === 'labels' && (
+      {modal === 'labels' && (() => {
+        const selectedProducts = db.products.filter((p) => selected.includes(p.id));
+        const activeLabelCounts =
+          purchaseLabelBatch ?? defaultLabelQuantities(selected, qrQuantities);
+        const totalLabelCount = labelCopyCount(activeLabelCounts);
+        const setSingleLabelCount = (productId: string, qty: number) => {
+          setPurchaseLabelBatch((prev) =>
+            updateLabelQuantity(prev ?? activeLabelCounts, productId, qty),
+          );
+          setQrQuantities((prev) => updateLabelQuantity(prev, productId, qty));
+        };
+        const setAllLabelCounts = (qty: number) => {
+          const next = applyQuantityToAllLabels(selected, qty);
+          setPurchaseLabelBatch(next);
+          setQrQuantities((prev) => ({ ...prev, ...next }));
+        };
+        return (
         <Modal
           title="Print-ready product labels"
           onClose={() => setModal('')}
           wide
         >
           <p className="muted">
-            {labelSize} ·{' '}
-            {purchaseLabelBatch
-              ? labelCopyCount(purchaseLabelBatch)
-              : selected.length}{' '}
-            labels · Select <b>TVS LP 46 NEO</b> in print dialog with 100% scale.
+            {labelSize} · {totalLabelCount} {totalLabelCount === 1 ? 'label' : 'labels'} · Select <b>TVS LP 46 NEO</b> in print dialog with 100% scale.
           </p>
           {labelLayout === 'thermal-horizontal' && (
             <p className="muted">QR sticker: <b>50 × 25 mm each</b> · Two stickers per row · Full row paper: <b>102 × 25 mm</b> (2 mm gap). Print the PDF at <b>Actual size / 100%</b>, with auto-rotate off. Select the LP 46 NEO label printer.</p>
@@ -5397,25 +5459,74 @@ function App() {
               Show selling price
             </label>
           </div>
-          {purchaseLabelBatch && (
-            <div className="purchase-print-breakdown">
-              {db.products
-                .filter((product) => purchaseLabelBatch[product.id])
-                .map((product) => (
-                  <span className="badge" key={product.id}>
-                    {product.name} · {product.size || 'Std'} · {product.color}{' '}
-                    × {purchaseLabelBatch[product.id]}
-                  </span>
-                ))}
+          {selectedProducts.length > 0 && (
+            <div className="label-qty-editor">
+              <div className="label-qty-head">
+                <strong>Label quantities ({totalLabelCount} total)</strong>
+                <div className="label-qty-presets">
+                  <span>Set all:</span>
+                  {[1, 2, 5, 10, 20].map((preset) => (
+                    <button
+                      type="button"
+                      key={preset}
+                      onClick={() => setAllLabelCounts(preset)}
+                    >
+                      × {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="label-qty-list">
+                {selectedProducts.map((product) => {
+                  const qty = activeLabelCounts[product.id] ?? 1;
+                  return (
+                    <div className="label-qty-row" key={product.id}>
+                      <div>
+                        <b>{product.name}</b>
+                        <small>
+                          {[product.size || 'Std', product.color, product.sku]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                      </div>
+                      <div className="label-qty-stepper">
+                        <button
+                          type="button"
+                          aria-label={`Decrease quantity for ${product.name}`}
+                          onClick={() => setSingleLabelCount(product.id, qty - 1)}
+                        >
+                          <Minus size={14} />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={500}
+                          aria-label={`Label quantity for ${product.name}`}
+                          value={qty}
+                          onChange={(e) =>
+                            setSingleLabelCount(product.id, Number(e.target.value))
+                          }
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Increase quantity for ${product.name}`}
+                          onClick={() => setSingleLabelCount(product.id, qty + 1)}
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
           <div className="labels-print" ref={labelsPrintRef}>
             {(() => {
               const { widthMm, minHeightMm } = parseLabelDimensions(labelSize);
               const labels = expandLabelCopies(
-                db.products.filter((p) => selected.includes(p.id)),
-                purchaseLabelBatch ??
-                  Object.fromEntries(selected.map((id) => [id, 1])),
+                selectedProducts,
+                activeLabelCounts,
               ).map(({ product: p, copy }) => (
                 <div
                   className="print-label"
@@ -5466,7 +5577,7 @@ function App() {
               <Printer size={17} />{' '}
               {labelQrLoading
                 ? 'Preparing QR labels…'
-                : `Print ${purchaseLabelBatch ? labelCopyCount(purchaseLabelBatch) : selected.length} labels`}
+                : `Print ${totalLabelCount} ${totalLabelCount === 1 ? 'label' : 'labels'}`}
             </Button>
             <Button
               variant="outline"
@@ -5481,7 +5592,8 @@ function App() {
             </Button>
           </div>
         </Modal>
-      )}
+        );
+      })()}
 
       {modal === 'customer-history' && (
         <Modal

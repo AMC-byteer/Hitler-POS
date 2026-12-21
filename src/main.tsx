@@ -1068,25 +1068,37 @@ function App() {
 
   useEffect(() => {
     let disposed = false;
-    if (modal === 'scanner' && video.current) {
+    if (modal === 'scanner') {
       setScanError('');
-      void startFastQrScanner(video.current, cameraIndex.current, (text) => {
-        if (!disposed) {
-          disposed = true;
-          scan(text);
+      const startWhenMounted = async () => {
+        for (let i = 0; i < 20 && !video.current && !disposed; i++) {
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
         }
-      })
-        .then((controls) => {
+        if (disposed || !video.current) return;
+        try {
+          const controls = await startFastQrScanner(
+            video.current,
+            cameraIndex.current,
+            (text) => {
+              if (!disposed) {
+                disposed = true;
+                scan(text);
+              }
+            },
+          );
           if (disposed) controls.stop();
           else scanControl.current = controls;
-        })
-        .catch(() => {
+        } catch (err: any) {
           if (!disposed) {
             setScanError(
-              'Camera unavailable or permission denied. Allow camera access on HTTPS or use manual SKU entry.',
+              err?.name === 'NotAllowedError'
+                ? 'Camera permission denied. Allow camera access in phone settings or browser, or enter SKU below.'
+                : 'Camera unavailable or permission denied. Allow camera access or use manual SKU entry.',
             );
           }
-        });
+        }
+      };
+      void startWhenMounted();
     }
     return () => {
       disposed = true;

@@ -6473,6 +6473,13 @@ export function FaceIdCameraModal({
           return;
         }
         streamRef.current = stream;
+        for (let i = 0; i < 20 && !videoRef.current && !cancelled; i++) {
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        }
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});

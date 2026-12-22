@@ -462,7 +462,7 @@ function App() {
     setCloudStatus('loading');
     setCloudError('');
     try {
-    const { loadWarnings, ...remote } = await loadStoreFromSupabase(ownerId, token);
+    const { loadWarnings, repairedSaleItems, ...remote } = await loadStoreFromSupabase(ownerId, token);
     if (!cloudSession.current.isCurrent(request)) return false;
     const hasRemoteData = Boolean(
       remote.products?.length ||
@@ -477,7 +477,7 @@ function App() {
     {
       setDb((prev) => {
         const next = reconcileRemoteStore(prev, remote, loadWarnings, dedupeCategories);
-        lastCloudSnapshot.current = JSON.stringify(next);
+        lastCloudSnapshot.current = repairedSaleItems ? '' : JSON.stringify(next);
         return next;
       });
     }
@@ -6125,6 +6125,7 @@ function App() {
                     }
                     retMovements.push({
                       id: crypto.randomUUID(),
+                      productId: primaryLine.product.id,
                       date: nowIso,
                       product: primaryLine.product.name,
                       quantity: data.sellable ? req.qty : 0,
@@ -6156,6 +6157,7 @@ function App() {
                     );
                     retMovements.push({
                       id: crypto.randomUUID(),
+                      productId: replacement.id,
                       date: nowIso,
                       product: replacement.name,
                       quantity: -1,
@@ -6412,10 +6414,10 @@ function Invoice({ sale: s, db }: { sale: Sale; db: State }) {
         <span>Disc</span>
         <span>Final</span>
       </div>
-      {s.items.map((l) => {
+      {s.items.map((l, idx) => {
         const la = lineAmounts(l);
         return (
-          <div key={l.product.id} className="invoice-item">
+          <div key={`${l.product.id}-${idx}`} className="invoice-item">
             <b>
               {l.product.name} × {l.qty}
             </b>

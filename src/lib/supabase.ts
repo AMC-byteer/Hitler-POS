@@ -604,39 +604,28 @@ export async function syncSnapshotToSupabase(
     ),
   ]);
 
-  const saleItemUuid = (saleId: string, idx: number) => {
-    let h = 2166136261;
-    for (let i = 0; i < saleId.length; i++) {
-      h ^= saleId.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    const prefix = (h >>> 0).toString(16).padStart(8, '0');
-    return `${prefix}-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`;
-  };
+  const saleItemRows = state.sales.flatMap((s) =>
+    s.items.map((l, idx) => ({
+      sale_id: s.id,
+      product_id: l.product.id || null,
+      product_name: l.product.name,
+      sku: l.product.sku,
+      size: l.product.size,
+      color: l.product.color,
+      qty: l.qty,
+      unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
+      unit_price: l.product.price,
+      unit_cost: l.product.cost ?? 0,
+      discount: l.discount,
+      gst: l.product.gst,
+      line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
+      id: l.id || saleItemUuid(s.id, idx),
+    })),
+  );
 
   // Phase 3: child tables referencing sales (must run after sales commit so FK & RLS pass)
   await Promise.all([
-    upsert(
-      'sale_items',
-      state.sales.flatMap((s) =>
-        s.items.map((l, idx) => ({
-          sale_id: s.id,
-          product_id: l.product.id || null,
-          product_name: l.product.name,
-          sku: l.product.sku,
-          size: l.product.size,
-          color: l.product.color,
-          qty: l.qty,
-          unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
-          unit_price: l.product.price,
-          unit_cost: l.product.cost ?? 0,
-          discount: l.discount,
-          gst: l.product.gst,
-          line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
-          id: l.id || saleItemUuid(s.id, idx),
-        })),
-      ),
-    ),
+    upsert('sale_items', saleItemRows),
     upsert(
       'returns',
       state.returns.map((r) => ({
@@ -658,12 +647,94 @@ export async function syncSnapshotToSupabase(
       })),
     ),
   ]);
+
+  // Prune any stray/duplicate sale_items rows for synced invoices whose IDs are not active
+  if (saleItemRows.length) {
+    const keepIdsBySale = new Map<string, string[]>();
+    for (const row of saleItemRows) {
+      const list = keepIdsBySale.get(row.sale_id) ?? [];
+      list.push(row.id);
+      keepIdsBySale.set(row.sale_id, list);
+    }
+    const saleIds = [...keepIdsBySale.keys()];
+    for (let i = 0; i < saleIds.length; i += 40) {
+      const batch = saleIds.slice(i, i + 40);
+      const keepIds = batch.flatMap((sid) => keepIdsBySale.get(sid) ?? []);
+      if (!keepIds.length) continue;
+      const saleList = batch.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+      const idList = keepIds.join(',');
+      await supabaseRequest(
+        `/rest/v1/sale_items?sale_id=in.(${encodeURIComponent(saleList)})&id=not.in.(${encodeURIComponent(idList)})`,
+        { method: 'DELETE', accessToken },
+      ).catch(() => {});
+    }
+  }
+}
+
+export function saleItemUuid(saleId: string, idx: number): string {
+  let h = 2166136261;
+  for (let i = 0; i < saleId.length; i++) {
+    h ^= saleId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const prefix = (h >>> 0).toString(16).padStart(8, '0');
+  return `${prefix}-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`;
+}
+
+/**
+ * Remove accidental duplicate Postgres sale_items rows for the same invoice when
+ * their summed MRP exceeds the recorded invoice MRP total.
+ */
+export function dedupeCloudSaleItems(
+  saleId: string,
+  rowMrpTotal: number,
+  rawItems: Record<string, any>[],
+): { items: Record<string, any>[]; repaired: boolean } {
+  if (rawItems.length <= 1 || rowMrpTotal <= 0) {
+    return { items: rawItems, repaired: false };
+  }
+  const itemMrp = (it: Record<string, any>) =>
+    Number(it.unit_mrp ?? it.unit_price ?? 0) * Math.max(1, Number(it.qty ?? 1));
+  const rawMrp = rawItems.reduce((sum, it) => sum + itemMrp(it), 0);
+  if (rawMrp <= rowMrpTotal + 1) {
+    return { items: rawItems, repaired: false };
+  }
+
+  const buckets = new Map<string, Record<string, any>[]>();
+  for (const it of rawItems) {
+    const fp = [
+      String(it.product_id ?? ''),
+      String(it.sku ?? ''),
+      String(it.size ?? ''),
+      String(it.qty ?? 1),
+      String(it.unit_mrp ?? 0),
+      String(it.unit_price ?? 0),
+      String(it.discount ?? 0),
+    ].join('::');
+    const arr = buckets.get(fp) ?? [];
+    arr.push(it);
+    buckets.set(fp, arr);
+  }
+
+  const deduped: Record<string, any>[] = [];
+  let idx = 0;
+  for (const group of buckets.values()) {
+    const deterministicId = saleItemUuid(saleId, idx);
+    const chosen =
+      group.find((g) => String(g.id ?? '') === deterministicId) ?? group[0];
+    deduped.push(chosen);
+    idx++;
+  }
+
+  return deduped.length < rawItems.length
+    ? { items: deduped, repaired: true }
+    : { items: rawItems, repaired: false };
 }
 
 export async function loadStoreFromSupabase(
   ownerId: string,
   accessToken: string,
-): Promise<Partial<State> & { loadWarnings: string[] }> {
+): Promise<Partial<State> & { loadWarnings: string[]; repairedSaleItems?: boolean }> {
   const loadWarnings: string[] = [];
   const read = (path: string) => readCloudTable(path.split('?')[0], () => supabaseRequest<Record<string, any>[]>(path, { accessToken }), loadWarnings);
   const readPurchaseArchive = (path: string) => readCloudTable('/rest/v1/purchases', async () => {
@@ -720,7 +791,16 @@ export async function loadStoreFromSupabase(
   const products = (productRows ?? []).map(supabaseMappers.productFromRow);
   const byId = new Map(products.map((p) => [p.id, p]));
 
-  const sales: Sale[] = (saleRows ?? []).map((row) => ({
+  let repairedSaleItems = false;
+  const sales: Sale[] = (saleRows ?? []).map((row) => {
+    const rawItems = Array.isArray(row.sale_items) ? row.sale_items : [];
+    const { items: cleanItems, repaired } = dedupeCloudSaleItems(
+      String(row.id),
+      Number(row.mrp_total ?? row.subtotal ?? 0),
+      rawItems,
+    );
+    if (repaired) repairedSaleItems = true;
+    return {
     id: String(row.id),
     date: String(row.date),
     customer: String(row.customer ?? 'Walk-in customer'),
@@ -734,7 +814,7 @@ export async function loadStoreFromSupabase(
     cashier: String(row.cashier ?? ''),
     staffId: row.staff_id ?? undefined,
     returned: (row.returned as Record<string, number>) ?? {},
-    items: (Array.isArray(row.sale_items) ? row.sale_items : []).map(
+    items: cleanItems.map(
       (it: Record<string, any>): Line => {
         const matched = it.product_id ? byId.get(String(it.product_id)) : undefined;
         const unitPrice = Number(it.unit_price ?? it.unit_mrp ?? 0);
@@ -770,11 +850,13 @@ export async function loadStoreFromSupabase(
         };
       },
     ),
-  }));
+  };
+  });
 
   const sRow = settingsRows?.[0];
   return {
     loadWarnings,
+    repairedSaleItems,
     products,
     categories: dedupeCategories(products.map((p) => p.category)),
     staff: (staffRows ?? []).map(supabaseMappers.staffFromRow),

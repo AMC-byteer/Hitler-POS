@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/lib/supabase.ts'],bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env':JSON.stringify({VITE_SUPABASE_URL:'https://cloud-test.invalid',VITE_SUPABASE_ANON_KEY:'test-public-key'})}});
-const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase,dedupeCloudSaleItems}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('fresh-device cloud load sends the Owner token to every table and retains core records if an optional table fails',async()=>{
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,options)=>{
@@ -62,8 +62,12 @@ test('syncSnapshotToSupabase commits sales and products before sale_items and us
   const uploadedBodies={};
   globalThis.fetch=async(url,options)=>{
     const path=new URL(url).pathname.replace('/rest/v1/','');
-    order.push(path);
-    uploadedBodies[path]=JSON.parse(options.body);
+    if(options.method==='POST'){
+      order.push(path);
+      if(options.body)uploadedBodies[path]=JSON.parse(options.body);
+    }else if(options.method==='DELETE'){
+      order.push('DELETE:'+path);
+    }
     return new Response('',{status:201});
   };
   try{
@@ -82,6 +86,7 @@ test('syncSnapshotToSupabase commits sales and products before sale_items and us
     assert.ok(order.indexOf('products')<order.indexOf('sales'));
     assert.ok(order.indexOf('sales')<order.indexOf('sale_items'));
     assert.ok(order.indexOf('sales')<order.indexOf('returns'));
+    assert.ok(order.includes('DELETE:sale_items'));
     assert.equal(uploadedBodies.sale_items.length,2);
     assert.equal(uploadedBodies.sale_items[0].unit_cost,300);
     assert.notEqual(uploadedBodies.sale_items[0].id,uploadedBodies.sale_items[1].id);
@@ -93,7 +98,7 @@ test('syncSnapshotToSupabase preserves existing cloud sale_items UUIDs so re-syn
   let syncedItems=[];
   globalThis.fetch=async(url,options)=>{
     const path=new URL(url).pathname.replace('/rest/v1/','');
-    if(path==='sale_items')syncedItems=JSON.parse(options.body);
+    if(path==='sale_items'&&options.method==='POST')syncedItems=JSON.parse(options.body);
     return new Response('',{status:201});
   };
   try{
@@ -125,4 +130,18 @@ test('deleteProductFromSupabase and deleteStaffFromSupabase issue owner-scoped D
     assert.equal(requests[1].method,'DELETE');
     assert.match(requests[1].url,/\/rest\/v1\/staff_members\?owner_id=eq\.owner-1&id=eq\.staff-1/);
   }finally{globalThis.fetch=original;}
+});
+
+test('dedupeCloudSaleItems repairs duplicate INV-1001 rows when summed MRP exceeds invoice MRP',()=>{
+  const raw=[
+    {id:'rand-uuid-1',sale_id:'INV-1001',product_id:'prod-l',sku:'KYN-068936-L',size:'L',qty:1,unit_mrp:635,unit_price:635,discount:135},
+    {id:'rand-uuid-2',sale_id:'INV-1001',product_id:'prod-l',sku:'KYN-068936-L',size:'L',qty:1,unit_mrp:635,unit_price:635,discount:135},
+  ];
+  const fixed=dedupeCloudSaleItems('INV-1001',635,raw);
+  assert.equal(fixed.repaired,true);
+  assert.equal(fixed.items.length,1);
+
+  const validMulti=dedupeCloudSaleItems('INV-1002',1270,raw);
+  assert.equal(validMulti.repaired,false);
+  assert.equal(validMulti.items.length,2);
 });

@@ -17,6 +17,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -3156,6 +3157,7 @@ export function ProductGroupTables({
   onAddSize,
   onAdjustStock,
   onEdit,
+  onEditGroup,
   onDuplicate,
   onDelete,
   onMergeDuplicates,
@@ -3168,6 +3170,7 @@ export function ProductGroupTables({
   onAddSize: (sample: Product) => void;
   onAdjustStock: (p: Product) => void;
   onEdit: (p: Product) => void;
+  onEditGroup?: (group: ProductGroup) => void;
   onDuplicate: (p: Product) => void;
   onDelete: (p: Product) => void;
   onMergeDuplicates?: (groupName: string) => void;
@@ -3237,20 +3240,30 @@ export function ProductGroupTables({
                       </span>
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      <Button
-                        variant="outline"
-                        onClick={() => onSelectKey(isSelected ? '' : g.key)}
-                      >
-                        {isSelected ? (
-                          <>
-                            <ChevronDown size={15} /> Hide sizes
-                          </>
-                        ) : (
-                          <>
-                            <ChevronRight size={15} /> View sizes
-                          </>
+                      <div className="group-action-btns">
+                        {!readOnly && onEditGroup && (
+                          <Button
+                            variant="outline"
+                            onClick={() => onEditGroup(g)}
+                          >
+                            <Pencil size={14} /> Edit
+                          </Button>
                         )}
-                      </Button>
+                        <Button
+                          variant="outline"
+                          onClick={() => onSelectKey(isSelected ? '' : g.key)}
+                        >
+                          {isSelected ? (
+                            <>
+                              <ChevronDown size={15} /> Hide sizes
+                            </>
+                          ) : (
+                            <>
+                              <ChevronRight size={15} /> View sizes
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                   {isSelected && (
@@ -3464,6 +3477,22 @@ export function ProductGroupTables({
                   <span>MRP {formatRange(g.minMrp, g.maxMrp)}</span>
                 </div>
               </button>
+              {!readOnly && onEditGroup && (
+                <div className="group-action-btns" style={{ marginTop: 8 }}>
+                  <Button
+                    variant="outline"
+                    onClick={() => onEditGroup(g)}
+                  >
+                    <Pencil size={13} /> Edit all sizes
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => onSelectKey(isSelected ? '' : g.key)}
+                  >
+                    {isSelected ? 'Hide sizes' : 'View sizes'}
+                  </Button>
+                </div>
+              )}
               {isSelected && (
                 <div className="mobile-size-breakdown">
                   <div className="mobile-size-head">

@@ -263,3 +263,170 @@ export function mergeDuplicateProductVariants<
     mergedGroups,
   };
 }
+
+export type GroupVariantPatch = {
+  id: string;
+  size: string;
+  color: string;
+  cost: number;
+  mrp: number;
+  maxDiscount?: number;
+  stock: number;
+};
+
+export type ProductGroupEditPayload = {
+  originalGroupName: string;
+  name: string;
+  category: string;
+  brand: string;
+  supplier: string;
+  hsn: string;
+  min: number;
+  image?: string;
+  variants: GroupVariantPatch[];
+};
+
+/**
+ * Apply a bulk product-group edit across all variants (common details, prices,
+ * and per-size quantities), generating stock movement rows for changed quantities.
+ */
+export function applyProductGroupUpdate<
+  TProduct extends VariantLike & {
+    category: string;
+    brand: string;
+    price: number;
+    cost: number;
+    mrp: number;
+    maxDiscount?: number;
+    min: number;
+    supplier: string;
+    hsn: string;
+    image: string;
+  },
+  TState extends {
+    products: TProduct[];
+    categories?: string[];
+    movements?: any[];
+  },
+>(
+  state: TState,
+  payload: ProductGroupEditPayload,
+  nowIso = new Date().toISOString(),
+): { nextState: TState; error?: string; changedQtyCount: number } {
+  const cleanName = cleanCatalogLabel(payload.name);
+  if (!cleanName) {
+    return { nextState: state, error: 'Enter a product name.', changedQtyCount: 0 };
+  }
+  const dupProduct = findDuplicateProductName(cleanName, state.products, {
+    allowedGroupName: payload.originalGroupName,
+  });
+  if (dupProduct) {
+    return {
+      nextState: state,
+      error: `Product "${dupProduct}" already exists. Choose a different name.`,
+      changedQtyCount: 0,
+    };
+  }
+
+  const patchById = new Map<string, GroupVariantPatch>();
+  const seenKeys = new Set<string>();
+  for (const v of payload.variants) {
+    const cleanSize = cleanCatalogLabel(v.size);
+    const cleanColor = cleanCatalogLabel(v.color);
+    if (!cleanSize) {
+      return { nextState: state, error: 'Every row must have a size.', changedQtyCount: 0 };
+    }
+    const key = `${normalizeCatalogLabel(cleanSize)}::${normalizeCatalogLabel(cleanColor)}`;
+    if (seenKeys.has(key)) {
+      return {
+        nextState: state,
+        error: `Duplicate size "${cleanSize}"${cleanColor ? ` (${cleanColor})` : ''} inside group.`,
+        changedQtyCount: 0,
+      };
+    }
+    seenKeys.add(key);
+    patchById.set(v.id, { ...v, size: cleanSize, color: cleanColor });
+  }
+
+  const editIds = new Set(patchById.keys());
+  const outsideProducts = state.products.filter((p) => !editIds.has(p.id));
+  for (const v of patchById.values()) {
+    const conflict = findDuplicateProductVariant(
+      cleanName,
+      v.size,
+      v.color,
+      outsideProducts,
+    );
+    if (conflict) {
+      return {
+        nextState: state,
+        error: `Size "${conflict.size}" already exists on "${conflict.name}" (SKU: ${conflict.sku}).`,
+        changedQtyCount: 0,
+      };
+    }
+  }
+
+  const nextMovements: any[] = [];
+  let changedQtyCount = 0;
+  const nextProducts = state.products.map((p) => {
+    const patch = patchById.get(p.id);
+    if (!patch) return p;
+    const mrp = Math.max(0, Number(patch.mrp) || 0);
+    const cost = Math.max(0, Number(patch.cost) || 0);
+    const stock = Math.max(0, Math.floor(Number(patch.stock) || 0));
+    const min = Math.max(0, Math.floor(Number(payload.min) || 0));
+    const maxDisc =
+      patch.maxDiscount === undefined
+        ? undefined
+        : Math.min(mrp, Math.max(0, Number(patch.maxDiscount) || 0));
+    const delta = stock - (Number(p.stock) || 0);
+    if (delta !== 0) {
+      changedQtyCount++;
+      nextMovements.push({
+        id:
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `mov-${Date.now()}-${p.id}`,
+        productId: p.id,
+        date: nowIso,
+        product: `${cleanName} (${patch.size})`,
+        quantity: delta,
+        reason: 'Edit product quantity',
+      });
+    }
+    return {
+      ...p,
+      name: cleanName,
+      category: cleanCatalogLabel(payload.category) || p.category,
+      brand: cleanCatalogLabel(payload.brand),
+      supplier: cleanCatalogLabel(payload.supplier),
+      hsn: String(payload.hsn ?? '').trim(),
+      min,
+      image: payload.image || p.image,
+      size: patch.size,
+      color: patch.color,
+      cost,
+      mrp,
+      price: mrp,
+      maxDiscount: maxDisc,
+      stock,
+    };
+  });
+
+  const cleanCat = cleanCatalogLabel(payload.category);
+  const nextCategories = cleanCat
+    ? dedupeCategories([...(state.categories ?? []), cleanCat])
+    : state.categories;
+
+  return {
+    nextState: {
+      ...state,
+      categories: nextCategories,
+      products: nextProducts,
+      movements: nextMovements.length
+        ? [...nextMovements, ...(state.movements ?? [])]
+        : state.movements,
+    },
+    changedQtyCount,
+  };
+}

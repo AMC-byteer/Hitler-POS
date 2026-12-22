@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyProductGroupUpdate,
   buildSizeRowsForSystem,
   cleanCatalogLabel,
   dedupeCategories,
@@ -166,4 +167,71 @@ test('detectSizeSystem and buildSizeRowsForSystem handle 28-42 digit sizes witho
     grouped[0].variants.map((v) => v.size),
     ['28', '29', '32', '44'],
   );
+});
+
+test('applyProductGroupUpdate updates all variant details, prices, and stock quantities with movements', () => {
+  const mk = (id, size, stock) => ({
+    id,
+    name: '5-SLEEVE 1',
+    category: '5-Sleeve 1',
+    brand: '',
+    size,
+    color: '',
+    price: 395,
+    cost: 200,
+    mrp: 395,
+    gst: 0,
+    stock,
+    min: 5,
+    sku: `5S-${size}`,
+    image: '',
+    supplier: '',
+    hsn: '',
+  });
+  const state = {
+    products: [mk('s', 'S', 0), mk('m', 'M', 1), mk('l', 'L', 4), mk('xl', 'XL', 7), mk('xxl', 'XXL', 5)],
+    categories: ['5-Sleeve 1'],
+    movements: [],
+  };
+
+  const res = applyProductGroupUpdate(state, {
+    originalGroupName: '5-SLEEVE 1',
+    name: '5-SLEEVE 1',
+    category: '5-Sleeve 1',
+    brand: 'Hitler',
+    supplier: '',
+    hsn: '',
+    min: 5,
+    variants: [
+      { id: 's', size: 'S', color: '', cost: 210, mrp: 420, stock: 6 },
+      { id: 'm', size: 'M', color: '', cost: 210, mrp: 420, stock: 5 },
+      { id: 'l', size: 'L', color: '', cost: 210, mrp: 420, stock: 4 },
+      { id: 'xl', size: 'XL', color: '', cost: 210, mrp: 420, stock: 10 },
+      { id: 'xxl', size: 'XXL', color: '', cost: 210, mrp: 420, stock: 5 },
+    ],
+  });
+
+  assert.equal(res.error, undefined);
+  assert.equal(res.changedQtyCount, 3);
+  assert.equal(res.nextState.products.find((p) => p.id === 's')?.stock, 6);
+  assert.equal(res.nextState.products.find((p) => p.id === 's')?.mrp, 420);
+  assert.equal(res.nextState.products.find((p) => p.id === 's')?.cost, 210);
+  assert.equal(res.nextState.products.find((p) => p.id === 'xl')?.brand, 'Hitler');
+  assert.equal(res.nextState.movements?.length, 3);
+
+  // Duplicate size inside group is rejected
+  const dupSize = applyProductGroupUpdate(state, {
+    originalGroupName: '5-SLEEVE 1',
+    name: '5-SLEEVE 1',
+    category: '5-Sleeve 1',
+    brand: '',
+    supplier: '',
+    hsn: '',
+    min: 5,
+    variants: [
+      { id: 's', size: 'M', color: '', cost: 200, mrp: 395, stock: 0 },
+      { id: 'm', size: 'M', color: '', cost: 200, mrp: 395, stock: 1 },
+    ],
+  });
+  assert.match(dupSize.error || '', /Duplicate size/);
 });

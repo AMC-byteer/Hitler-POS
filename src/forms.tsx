@@ -110,6 +110,40 @@ export function RecordForm({
   );
   const [customCategory, setCustomCategory] = useState('');
   const [productName, setProductName] = useState<string>(value?.name || '');
+  const groupVariantSeeds: Array<{
+    id: string;
+    size: string;
+    color: string;
+    sku: string;
+    cost: number;
+    mrp: number;
+    maxDiscount?: number;
+    stock: number;
+  }> =
+    kind === 'product-group' && Array.isArray(value?.variants)
+      ? value.variants.map((v: any) => ({
+          id: String(v.id),
+          size: String(v.size ?? ''),
+          color: String(v.color ?? ''),
+          sku: String(v.sku ?? ''),
+          cost: Number(v.cost ?? 0),
+          mrp: Number(v.mrp ?? v.price ?? 0),
+          maxDiscount: v.maxDiscount,
+          stock: Number(v.stock ?? 0),
+        }))
+      : [];
+  const [groupRows, setGroupRows] = useState(groupVariantSeeds);
+  const [bulkCost, setBulkCost] = useState(() =>
+    String(groupVariantSeeds[0]?.cost ?? 0),
+  );
+  const [bulkMrp, setBulkMrp] = useState(() =>
+    String(groupVariantSeeds[0]?.mrp ?? 0),
+  );
+  const [bulkMaxDisc, setBulkMaxDisc] = useState(() =>
+    groupVariantSeeds[0]?.maxDiscount !== undefined
+      ? String(groupVariantSeeds[0].maxDiscount)
+      : '',
+  );
   const existingSizesForGroup =
     kind === 'product'
       ? db.products
@@ -148,16 +182,21 @@ export function RecordForm({
   );
   const [productColor, setProductColor] = useState<string>(value?.color || '');
   const [productError, setProductError] = useState('');
-  const allowedProductGroup = value?.id ? value.name : value?.__addingSizeFor;
+  const allowedProductGroup = value?.id
+    ? value.name
+    : kind === 'product-group'
+      ? value?.name
+      : value?.__addingSizeFor;
   const liveDuplicateProduct =
-    kind === 'product'
+    kind === 'product' || kind === 'product-group'
       ? findDuplicateProductName(productName, db.products, {
           editingId: value?.id,
           allowedGroupName: allowedProductGroup,
         })
       : null;
   const liveDuplicateCategory =
-    kind === 'product' && selectedCategory === '__custom__'
+    (kind === 'product' || kind === 'product-group') &&
+    selectedCategory === '__custom__'
       ? findDuplicateCategory(customCategory, categoryOptions)
       : null;
   const canMultiSize = kind === 'product' && !value?.id && !value?.size;
@@ -324,7 +363,9 @@ export function RecordForm({
           }
           data.name = cleanName;
           data.price = data.mrp;
-          data.stock = value?.id ? Math.max(0, Number(value.stock) || 0) : 0;
+          data.stock = value?.id
+            ? Math.max(0, Math.floor(Number(data.stock ?? value.stock) || 0))
+            : 0;
           if (selectedCategory === '__custom__') {
             const cleanCustomCategory = cleanCatalogLabel(customCategory);
             if (!cleanCustomCategory) {
@@ -423,6 +464,85 @@ export function RecordForm({
             return;
           }
           data.size = cleanSize;
+        }
+        if (kind === 'product-group') {
+          const cleanName = cleanCatalogLabel(productName || data.name);
+          if (!cleanName) {
+            setProductError('Enter a product name.');
+            return;
+          }
+          const dupProduct = findDuplicateProductName(cleanName, db.products, {
+            allowedGroupName: value?.name,
+          });
+          if (dupProduct) {
+            setProductError(
+              `Product "${dupProduct}" already exists. Choose a different product name.`,
+            );
+            return;
+          }
+          let resolvedCat = '';
+          if (selectedCategory === '__custom__') {
+            const cleanCustomCategory = cleanCatalogLabel(customCategory);
+            if (!cleanCustomCategory) {
+              setProductError('Enter a new category name.');
+              return;
+            }
+            const dupCategory = findDuplicateCategory(
+              cleanCustomCategory,
+              categoryOptions,
+            );
+            if (dupCategory) {
+              setProductError(
+                `Category "${dupCategory}" already exists. Select "${dupCategory}" from the Category dropdown instead.`,
+              );
+              return;
+            }
+            resolvedCat = cleanCustomCategory;
+          } else {
+            resolvedCat =
+              cleanCatalogLabel(data.category || selectedCategory) || 'General';
+          }
+          const seenSizeColor = new Set<string>();
+          for (const row of groupRows) {
+            const sClean = cleanCatalogLabel(row.size);
+            const cClean = cleanCatalogLabel(row.color);
+            if (!sClean) {
+              setProductError('Every size row must have a size label.');
+              return;
+            }
+            const key = `${normalizeCatalogLabel(sClean)}::${normalizeCatalogLabel(cClean)}`;
+            if (seenSizeColor.has(key)) {
+              setProductError(
+                `Duplicate size "${sClean}"${cClean ? ` (${cClean})` : ''} in this product.`,
+              );
+              return;
+            }
+            seenSizeColor.add(key);
+          }
+          setProductError('');
+          onSave({
+            __editGroup: true,
+            payload: {
+              originalGroupName: value?.name || '',
+              name: cleanName,
+              category: resolvedCat,
+              brand: cleanCatalogLabel(String(data.brand ?? '')),
+              supplier: cleanCatalogLabel(String(data.supplier ?? '')),
+              hsn: String(data.hsn ?? '').trim(),
+              min: Math.max(0, Math.floor(Number(data.min) || 0)),
+              image: image || value?.image || db.products[0]?.image || DEFAULT_PRODUCT_IMAGE,
+              variants: groupRows.map((row) => ({
+                id: row.id,
+                size: cleanCatalogLabel(row.size),
+                color: cleanCatalogLabel(row.color),
+                cost: Math.max(0, Number(row.cost) || 0),
+                mrp: Math.max(0, Number(row.mrp) || 0),
+                maxDiscount: row.maxDiscount,
+                stock: Math.max(0, Math.floor(Number(row.stock) || 0)),
+              })),
+            },
+          });
+          return;
         }
         if (kind === 'purchase') {
           const rawDate =
@@ -661,6 +781,8 @@ export function RecordForm({
               false,
               'Max discount allow amount (e.g. 150)',
             )}
+            {Boolean(value?.id) &&
+              field('stock', 'Stock quantity', 'number', value?.stock ?? 0)}
             {field('min', 'Minimum stock', 'number', 5)}
             {canMultiSize && (
               <div className="multi-size-box">
@@ -874,6 +996,316 @@ export function RecordForm({
                 className="form-inline-error"
                 style={{ gridColumn: '1 / -1' }}
               >
+                {productError}
+              </div>
+            )}
+          </>
+        )}
+        {kind === 'product-group' && (
+          <>
+            <label key="name">
+              Product name
+              <input
+                name="name"
+                type="text"
+                required
+                value={productName}
+                onChange={(e) => {
+                  setProductName(e.target.value);
+                  setProductError('');
+                }}
+              />
+              {liveDuplicateProduct && (
+                <small style={{ color: '#b91c1c', fontWeight: 600 }}>
+                  "{liveDuplicateProduct}" already exists — duplicate product names are not allowed.
+                </small>
+              )}
+            </label>
+            <label key="category">
+              Category
+              <select
+                name={selectedCategory === '__custom__' ? '_cat_mode' : 'category'}
+                value={selectedCategory}
+                onChange={(e) => {
+                  setSelectedCategory(e.target.value);
+                  setProductError('');
+                }}
+              >
+                {categoryOptions.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+                <option value="__custom__">+ Add new category...</option>
+              </select>
+              {selectedCategory === '__custom__' && (
+                <>
+                  <input
+                    name="category"
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="Enter new category name"
+                    value={customCategory}
+                    onChange={(e) => {
+                      setCustomCategory(e.target.value);
+                      setProductError('');
+                    }}
+                  />
+                  {liveDuplicateCategory && (
+                    <small style={{ color: '#b91c1c', fontWeight: 600 }}>
+                      Category "{liveDuplicateCategory}" already exists — select it above instead.
+                    </small>
+                  )}
+                </>
+              )}
+            </label>
+            <label key="brand">
+              Brand (optional)
+              <input
+                name="brand"
+                type="text"
+                placeholder="Optional"
+                defaultValue={value?.brand ?? ''}
+              />
+            </label>
+            <label key="min">
+              Minimum stock
+              <input
+                name="min"
+                type="number"
+                min="0"
+                required
+                defaultValue={value?.variants?.[0]?.min ?? 5}
+              />
+            </label>
+            <label key="hsn">
+              HSN code (optional)
+              <input
+                name="hsn"
+                type="text"
+                placeholder="Optional"
+                defaultValue={value?.variants?.[0]?.hsn ?? ''}
+              />
+            </label>
+            <label key="supplier">
+              Supplier (optional)
+              <select
+                name="supplier"
+                defaultValue={value?.variants?.[0]?.supplier ?? ''}
+              >
+                <option value="">Optional (None)</option>
+                {db.suppliers.map((s) => (
+                  <option key={s.id} value={s.name}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="edit-group-section">
+              <div className="edit-group-bulk">
+                <label>
+                  Set Purchase (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={bulkCost}
+                    onChange={(e) => setBulkCost(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Set MRP (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={bulkMrp}
+                    onChange={(e) => setBulkMrp(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Set Max Disc (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="Optional"
+                    value={bulkMaxDisc}
+                    onChange={(e) => setBulkMaxDisc(e.target.value)}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const nextCost = Math.max(0, Number(bulkCost) || 0);
+                    const nextMrp = Math.max(0, Number(bulkMrp) || 0);
+                    const rawDisc = bulkMaxDisc.trim();
+                    const nextDisc =
+                      rawDisc === ''
+                        ? undefined
+                        : Math.min(nextMrp, Math.max(0, Number(rawDisc) || 0));
+                    setGroupRows((prev) =>
+                      prev.map((row) => ({
+                        ...row,
+                        cost: nextCost,
+                        mrp: nextMrp,
+                        maxDiscount: nextDisc,
+                      })),
+                    );
+                  }}
+                >
+                  Apply to all sizes
+                </Button>
+              </div>
+              <div className="edit-group-table-wrap">
+                <table className="edit-group-table">
+                  <thead>
+                    <tr>
+                      <th>Sl No</th>
+                      <th>Size</th>
+                      <th>Colour</th>
+                      <th>Purchase (₹)</th>
+                      <th>MRP (₹)</th>
+                      <th>Max Disc (₹)</th>
+                      <th>Quantity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {groupRows.map((row, idx) => (
+                      <tr key={row.id}>
+                        <td className="muted">
+                          <b>{idx + 1}</b>
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            required
+                            aria-label={`Size for variant ${idx + 1}`}
+                            value={row.size}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, size: val } : x,
+                                ),
+                              );
+                              setProductError('');
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            placeholder="Optional"
+                            aria-label={`Colour for size ${row.size}`}
+                            value={row.color}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, color: val } : x,
+                                ),
+                              );
+                              setProductError('');
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            aria-label={`Purchase price for size ${row.size}`}
+                            value={row.cost}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, cost: val } : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            aria-label={`MRP for size ${row.size}`}
+                            value={row.mrp}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, mrp: val } : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder="0"
+                            aria-label={`Max discount for size ${row.size}`}
+                            value={row.maxDiscount ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        maxDiscount:
+                                          raw === ''
+                                            ? undefined
+                                            : Math.max(0, Number(raw) || 0),
+                                      }
+                                    : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            aria-label={`Quantity for size ${row.size}`}
+                            value={row.stock}
+                            onChange={(e) => {
+                              const val = Math.max(
+                                0,
+                                Math.floor(Number(e.target.value) || 0),
+                              );
+                              setGroupRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, stock: val } : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="info-note">
+                Editing <b>{groupRows.length} sizes</b> · Total stock:{' '}
+                <b>
+                  {groupRows.reduce((sum, r) => sum + (Number(r.stock) || 0), 0)} pcs
+                </b>
+              </div>
+            </div>
+            {productError && (
+              <div className="form-inline-error" style={{ gridColumn: '1 / -1' }}>
                 {productError}
               </div>
             )}

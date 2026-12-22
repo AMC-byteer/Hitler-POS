@@ -44,6 +44,7 @@ import {
   AlertTriangle,
   KeyRound,
   Copy,
+  Pencil,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -69,6 +70,7 @@ import {
   applyQuantityToAllLabels,
 } from './lib/purchase-labels';
 import {
+  applyProductGroupUpdate,
   cleanCatalogLabel,
   dedupeCategories,
   findDuplicateProductName,
@@ -208,10 +210,26 @@ function App() {
     title: string;
     message: string;
     detail?: string;
-    tone?: 'danger' | 'warn';
+    tone?: 'danger' | 'warn' | 'edit';
     confirmLabel?: string;
     onConfirm?: () => void;
   } | null>(null);
+
+  function confirmBeforeEdit(
+    title: string,
+    message: string,
+    detail: string | undefined,
+    onProceed: () => void,
+  ) {
+    setConfirmDialog({
+      title,
+      message,
+      detail,
+      tone: 'edit',
+      confirmLabel: 'Yes, Edit',
+      onConfirm: onProceed,
+    });
+  }
   const [facePrompt, setFacePrompt] = useState<{
     mode: 'enroll' | 'verify';
     staff: StaffMember;
@@ -3341,7 +3359,22 @@ function App() {
                       })
                     }
                     onAdjustStock={(p) => openForm('stock', p)}
-                    onEdit={(p) => openForm('product', p)}
+                    onEdit={(p) =>
+                      confirmBeforeEdit(
+                        `Edit ${p.name} (${p.size || 'Std'})?`,
+                        'Are you sure you want to edit this item? You can change price, details, and stock quantity.',
+                        `SKU: ${p.sku} · Current stock: ${p.stock} pcs`,
+                        () => openForm('product', p),
+                      )
+                    }
+                    onEditGroup={(group) =>
+                      confirmBeforeEdit(
+                        `Edit ${group.name} (all ${group.variants.length} sizes)?`,
+                        'Are you sure you want to edit all sizes and stock quantities for this product?',
+                        `Current total stock: ${group.totalStock} pcs across ${group.variants.map((v) => `${v.size || 'Std'}:${v.stock}`).join(', ')}`,
+                        () => openForm('product-group', group),
+                      )
+                    }
                     onDuplicate={(p) =>
                       openForm('product', {
                         ...p,
@@ -3669,7 +3702,14 @@ function App() {
                 <CustomersTableView
                   customers={db.customers}
                   sales={db.sales}
-                  onEditCustomer={(c) => openForm('customer', c)}
+                  onEditCustomer={(c) =>
+                    confirmBeforeEdit(
+                      `Edit customer ${c.name || c.phone}?`,
+                      'Are you sure you want to edit this customer record?',
+                      c.phone ? `Mobile: ${c.phone}` : undefined,
+                      () => openForm('customer', c),
+                    )
+                  }
                   onViewHistory={(c) => {
                     setEdit(c);
                     setModal('customer-history');
@@ -3728,7 +3768,14 @@ function App() {
                             <button
                               className="icon-btn"
                               aria-label="Edit profile"
-                              onClick={() => openForm('supplier', c)}
+                              onClick={() =>
+                                confirmBeforeEdit(
+                                  `Edit supplier ${c.name}?`,
+                                  'Are you sure you want to edit this supplier record?',
+                                  c.company || undefined,
+                                  () => openForm('supplier', c),
+                                )
+                              }
                             >
                               <MoreHorizontal size={22} />
                             </button>
@@ -3764,7 +3811,14 @@ function App() {
                           <div className="manage-actions">
                             <Button
                               variant="outline"
-                              onClick={() => openForm('supplier', c)}
+                              onClick={() =>
+                                confirmBeforeEdit(
+                                  `Edit supplier ${c.name}?`,
+                                  'Are you sure you want to edit this supplier record?',
+                                  c.company || undefined,
+                                  () => openForm('supplier', c),
+                                )
+                              }
                             >
                               Edit profile
                             </Button>
@@ -4218,7 +4272,14 @@ function App() {
                                 <div className="size-row-actions">
                                   <Button
                                     variant="outline"
-                                    onClick={() => openForm('expense', e)}
+                                    onClick={() =>
+                                      confirmBeforeEdit(
+                                        `Edit expense "${e.name}"?`,
+                                        'Are you sure you want to edit this expense entry?',
+                                        `${money(Number(e.amount))} · ${e.category}`,
+                                        () => openForm('expense', e),
+                                      )
+                                    }
                                   >
                                     Edit
                                   </Button>
@@ -4294,7 +4355,14 @@ function App() {
                           <div className="size-row-actions" style={{ marginTop: 8 }}>
                             <Button
                               variant="outline"
-                              onClick={() => openForm('expense', e)}
+                              onClick={() =>
+                                confirmBeforeEdit(
+                                  `Edit expense "${e.name}"?`,
+                                  'Are you sure you want to edit this expense entry?',
+                                  `${money(Number(e.amount))} · ${e.category}`,
+                                  () => openForm('expense', e),
+                                )
+                              }
                             >
                               Edit
                             </Button>
@@ -4562,7 +4630,14 @@ function App() {
                   currentStaff={currentStaff}
                   nowMs={nowMs}
                   onAddStaff={() => openForm('staff')}
-                  onEditStaff={(s) => openForm('staff', s)}
+                  onEditStaff={(s) =>
+                    confirmBeforeEdit(
+                      `Edit staff ${s.name}?`,
+                      'Are you sure you want to edit this staff profile?',
+                      `${s.code} · ${s.phone}`,
+                      () => openForm('staff', s),
+                    )
+                  }
                   onDeleteStaff={(st) =>
                     setConfirmDialog({
                       title: `Remove ${st.name}?`,
@@ -5750,6 +5825,7 @@ function App() {
 
       {[
         'product',
+        'product-group',
         'customer',
         'supplier',
         'expense',
@@ -5764,7 +5840,9 @@ function App() {
               ? edit?.id
                 ? 'Edit product'
                 : 'Add a new piece'
-              : modal === 'stock'
+              : modal === 'product-group'
+                ? `Edit all sizes · ${edit?.name || 'Product'}`
+                : modal === 'stock'
                 ? 'Adjust stock'
                 : modal === 'purchase'
                   ? 'Record a purchase'
@@ -5773,7 +5851,7 @@ function App() {
                     : `${edit ? 'Edit' : 'Add'} ${modal}`
           }
           onClose={() => setModal('')}
-          wide={modal === 'product' || modal === 'purchase' || modal === 'return'}
+          wide={modal === 'product' || modal === 'product-group' || modal === 'purchase' || modal === 'return'}
         >
           <Suspense fallback={<div className="empty">Loading form…</div>}>
             <RecordForm
@@ -5781,7 +5859,19 @@ function App() {
               value={edit}
               db={db}
               onSave={(data: any) => {
-                if (modal === 'product') {
+                if (modal === 'product-group' && data?.__editGroup) {
+                  const res = applyProductGroupUpdate(db, data.payload);
+                  if (res.error) return notify(res.error);
+                  setDb(res.nextState);
+                  setSelectedGroupKey(
+                    cleanCatalogLabel(data.payload.name).toLowerCase(),
+                  );
+                  setModal('');
+                  notify(
+                    `Updated ${cleanCatalogLabel(data.payload.name)} (${data.payload.variants.length} sizes${res.changedQtyCount ? ` · ${res.changedQtyCount} qty changed` : ''})`,
+                  );
+                  return;
+                } else if (modal === 'product') {
                   const allowedGroupName = edit?.id
                     ? edit.name
                     : edit?.__addingSizeFor;
@@ -5855,6 +5945,10 @@ function App() {
                       )
                     )
                       return notify('This SKU already exists');
+                    const stockDelta =
+                      edit?.id
+                        ? (Number(data.stock) || 0) - (Number(edit.stock) || 0)
+                        : 0;
                     mutate((s) => ({
                       ...s,
                       categories: dedupeCategories([
@@ -5864,6 +5958,20 @@ function App() {
                       products: edit?.id
                         ? s.products.map((p) => (p.id === edit.id ? data : p))
                         : [data, ...s.products],
+                      movements:
+                        edit?.id && stockDelta !== 0
+                          ? [
+                              {
+                                id: crypto.randomUUID(),
+                                productId: edit.id,
+                                date: new Date().toISOString(),
+                                product: `${cleanName} (${data.size})`,
+                                quantity: stockDelta,
+                                reason: 'Edit product quantity',
+                              },
+                              ...s.movements,
+                            ]
+                          : s.movements,
                     }));
                     setSelectedGroupKey(
                       cleanName.toLowerCase(),
@@ -6289,7 +6397,9 @@ function App() {
             <div
               className={`confirm-icon-ring ${confirmDialog.tone || 'danger'}`}
             >
-              {confirmDialog.tone === 'warn' ? (
+              {confirmDialog.tone === 'edit' ? (
+                <Pencil size={24} />
+              ) : confirmDialog.tone === 'warn' ? (
                 <AlertTriangle size={24} />
               ) : (
                 <Trash2 size={24} />
@@ -6312,7 +6422,10 @@ function App() {
                   <Button
                     type="button"
                     className={
-                      confirmDialog.tone === 'warn' ? '' : 'danger-solid'
+                      confirmDialog.tone === 'warn' ||
+                      confirmDialog.tone === 'edit'
+                        ? ''
+                        : 'danger-solid'
                     }
                     onClick={() => {
                       const run = confirmDialog.onConfirm;

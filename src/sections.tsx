@@ -38,6 +38,7 @@ import {
   buildItemSalesReport,
   canUsePlatformFaceId,
   csv,
+  effectiveSaleLines,
   FACE_ID_EXPIRY_MS,
   formatRemaining,
   formatWorked,
@@ -2045,19 +2046,23 @@ export function ThreePriceReportTables({
   );
 
   const prodCostById = new Map(products.map((p) => [p.id, p.cost ?? 0]));
+  const activeReportSales = sales.filter(
+    (s) => effectiveSaleLines(s).returnStatus !== 'full',
+  );
   const invoiceCost = (s: Sale) =>
     Math.round(
-      s.items.reduce(
-        (sum, l) => sum + (prodCostById.get(l.product.id) ?? l.product.cost ?? 0) * l.qty,
+      effectiveSaleLines(s).lines.reduce(
+        (sum, { line: l, netQty }) =>
+          sum + (prodCostById.get(l.product.id) ?? l.product.cost ?? 0) * netQty,
         0,
       ),
     );
 
-  const invoiceTotals = sales.reduce(
+  const invoiceTotals = activeReportSales.reduce(
     (acc, s) => {
-      const a = saleAmounts(s);
-      const qty = s.items.reduce((q, l) => q + l.qty, 0);
-      const purchasePrice = invoiceCost(s);
+      const a = saleAmounts(s, products);
+      const qty = effectiveSaleLines(s).netQty;
+      const purchasePrice = a.purchasePrice || invoiceCost(s);
       const profitAmount = Math.round(a.afterDiscount - purchasePrice);
       return {
         qty: acc.qty + qty,
@@ -2571,9 +2576,9 @@ export function ThreePriceReportTables({
             variant="outline"
             onClick={() =>
               csv(
-                sales.map((s, idx) => {
-                  const a = saleAmounts(s);
-                  const purchasePrice = invoiceCost(s);
+                activeReportSales.map((s, idx) => {
+                  const a = saleAmounts(s, products);
+                  const purchasePrice = a.purchasePrice || invoiceCost(s);
                   const profitAmount = Math.round(
                     a.afterDiscount - purchasePrice,
                   );
@@ -2583,7 +2588,7 @@ export function ThreePriceReportTables({
                     Date: s.date,
                     Customer: s.customer,
                     Purchase_Price: purchasePrice,
-                    Qty: s.items.reduce((q, l) => q + l.qty, 0),
+                    Qty: effectiveSaleLines(s).netQty,
                     MRP: a.mrp,
                     Discount: a.discount,
                     After_Discount_Sale_Amount: a.afterDiscount,
@@ -2642,10 +2647,10 @@ export function ThreePriceReportTables({
               </tr>
             </thead>
             <tbody>
-              {sales.slice(0, 50).map((s, idx) => {
-                const a = saleAmounts(s);
-                const qty = s.items.reduce((q, l) => q + l.qty, 0);
-                const purchasePrice = invoiceCost(s);
+              {activeReportSales.slice(0, 50).map((s, idx) => {
+                const a = saleAmounts(s, products);
+                const qty = effectiveSaleLines(s).netQty;
+                const purchasePrice = a.purchasePrice || invoiceCost(s);
                 const profitAmount = Math.round(
                   a.afterDiscount - purchasePrice,
                 );
@@ -2686,11 +2691,11 @@ export function ThreePriceReportTables({
                 );
               })}
             </tbody>
-            {sales.length > 0 && (
+            {activeReportSales.length > 0 && (
               <tfoot>
                 <tr>
                   <td colSpan={3}>
-                    <b>Total ({sales.length} invoices)</b>
+                    <b>Total ({activeReportSales.length} invoices)</b>
                   </td>
                   <td>
                     <b>{money(invoiceTotals.purchasePrice)}</b>
@@ -2718,15 +2723,15 @@ export function ThreePriceReportTables({
               </tfoot>
             )}
           </table>
-          {!sales.length && (
+          {!activeReportSales.length && (
             <div className="empty">No sales recorded in this period.</div>
           )}
         </div>
         <div className="mobile-cards-only">
-          {sales.slice(0, 50).map((s, idx) => {
-            const a = saleAmounts(s);
-            const qty = s.items.reduce((q, l) => q + l.qty, 0);
-            const purchasePrice = invoiceCost(s);
+          {activeReportSales.slice(0, 50).map((s, idx) => {
+            const a = saleAmounts(s, products);
+            const qty = effectiveSaleLines(s).netQty;
+            const purchasePrice = a.purchasePrice || invoiceCost(s);
             const profitAmount = Math.round(a.afterDiscount - purchasePrice);
             return (
               <button

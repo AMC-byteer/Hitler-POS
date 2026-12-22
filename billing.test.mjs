@@ -10,6 +10,7 @@ import {
   groupProductsByName,
   buildItemSalesReport,
   buildItemReturnsReport,
+  effectiveSaleLines,
   createAttendanceSession,
   closeExpiredAttendance,
   activeAttendanceForStaff,
@@ -274,4 +275,68 @@ test('groupProductsByName groups size variants in standard size order and totals
     ['S', 'M', 'L', 'XL'],
   );
   assert.equal(groups[0].hasLowOrEmpty, true);
+});
+
+test('returned items are deducted from saleAmounts, profit, and item-wise sales report without double counting refund', () => {
+  const prod = { ...p, id: 'shirt-l', name: 'CHECKED SHIRT', size: 'L', mrp: 635, price: 635, cost: 300, gst: 0, stock: 8 };
+  const fullReturnSale = {
+    id: 'INV-1001',
+    date: new Date().toISOString(),
+    customer: '9544469453',
+    items: [{ product: prod, qty: 1, discount: 135 }],
+    mrpTotal: 635,
+    subtotal: 635,
+    discount: 135,
+    afterDiscount: 500,
+    tax: 0,
+    total: 500,
+    payment: 'Cash',
+    cashier: 'Store Owner',
+    returned: { 'shirt-l': 1 },
+  };
+  assert.equal(effectiveSaleLines(fullReturnSale).returnStatus, 'full');
+  assert.deepEqual(saleAmounts(fullReturnSale, [prod]), {
+    mrp: 0,
+    discount: 0,
+    afterDiscount: 0,
+    purchasePrice: 0,
+    profitAmount: 0,
+    tax: 0,
+    payable: 0,
+  });
+  const emptyReport = buildItemSalesReport([prod], [fullReturnSale]);
+  assert.equal(emptyReport.rows[0].soldQty, 0);
+  assert.equal(emptyReport.totals.soldQty, 0);
+  assert.equal(emptyReport.totals.salePrice, 0);
+  assert.equal(emptyReport.totals.purchasePrice, 0);
+  assert.equal(emptyReport.totals.profitAmount, 0);
+
+  // Partial return: bought 3 @ ₹2000 MRP (₹5500 after discount, ₹800 cost), returned 1 -> keeps 2
+  const partialProd = { ...p, id: 'shirt-m', mrp: 2000, price: 2000, cost: 800, stock: 21 };
+  const partialSale = {
+    id: 'INV-1002',
+    date: new Date().toISOString(),
+    customer: 'Walk-in',
+    items: [{ product: partialProd, qty: 3, discount: 100 }],
+    mrpTotal: 6000,
+    subtotal: 6000,
+    discount: 500,
+    afterDiscount: 5500,
+    tax: 0,
+    total: 5500,
+    payment: 'UPI',
+    cashier: 'Store Owner',
+    returned: { 'shirt-m': 1 },
+  };
+  assert.equal(effectiveSaleLines(partialSale).returnStatus, 'partial');
+  const partialAmt = saleAmounts(partialSale, [partialProd]);
+  assert.equal(partialAmt.mrp, 4000);
+  assert.equal(partialAmt.purchasePrice, 1600);
+  assert.equal(partialAmt.afterDiscount, 3667);
+  assert.equal(partialAmt.profitAmount, 2067);
+  const partialReport = buildItemSalesReport([partialProd], [partialSale]);
+  assert.equal(partialReport.rows[0].soldQty, 2);
+  assert.equal(partialReport.totals.soldQty, 2);
+  assert.equal(partialReport.totals.purchasePrice, 1600);
+  assert.equal(partialReport.totals.profitAmount, 2067);
 });

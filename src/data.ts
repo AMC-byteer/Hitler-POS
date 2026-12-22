@@ -290,46 +290,159 @@ export function totals(items: Line[], discount: number, inclusive: boolean) {
   };
 }
 
+export type EffectiveSaleLine = {
+  line: Line;
+  netQty: number;
+  returnedQty: number;
+};
+
+/**
+ * Compute net kept quantities on a sale after deducting any returned items in `sale.returned`.
+ */
+export function effectiveSaleLines(sale: Sale): {
+  lines: EffectiveSaleLine[];
+  totalSoldQty: number;
+  totalReturnedQty: number;
+  netQty: number;
+  returnStatus: 'none' | 'partial' | 'full';
+} {
+  const pool: Record<string, number> = {};
+  for (const [k, v] of Object.entries(sale.returned ?? {})) {
+    const qty = Math.max(0, Number(v) || 0);
+    if (qty > 0) pool[k] = qty;
+  }
+
+  let totalSoldQty = 0;
+  let totalReturnedQty = 0;
+  const lines: EffectiveSaleLine[] = sale.items.map((line) => {
+    const sold = Math.max(0, Number(line.qty) || 0);
+    totalSoldQty += sold;
+    const key = (pool[line.product.id] ?? 0) > 0 ? line.product.id : line.product.name;
+    const avail = pool[key] ?? 0;
+    const ret = Math.min(sold, avail);
+    if (ret > 0) pool[key] = avail - ret;
+    totalReturnedQty += ret;
+    return { line, netQty: sold - ret, returnedQty: ret };
+  });
+
+  if (!sale.items.length) {
+    const orphanReturned = Object.values(pool).reduce((sum, n) => sum + n, 0);
+    if (orphanReturned > 0) {
+      return {
+        lines: [],
+        totalSoldQty: orphanReturned,
+        totalReturnedQty: orphanReturned,
+        netQty: 0,
+        returnStatus: 'full',
+      };
+    }
+  }
+
+  const netQty = Math.max(0, totalSoldQty - totalReturnedQty);
+  const returnStatus =
+    totalReturnedQty === 0
+      ? 'none'
+      : netQty === 0
+        ? 'full'
+        : 'partial';
+  return { lines, totalSoldQty, totalReturnedQty, netQty, returnStatus };
+}
+
 export function saleAmounts(sale: Sale, products?: Product[]) {
   const prodCostById = products
     ? new Map(products.map((p) => [p.id, p.cost ?? 0]))
     : null;
-  const mrp =
+  const origMrp =
     sale.mrpTotal ??
     sale.items.reduce(
       (a, l) => a + Math.max(l.product.mrp || l.product.price, l.product.price) * l.qty,
       0,
     );
-  const afterDiscount =
+  const origLineAfterSum = sale.items.reduce(
+    (a, l) => a + Math.max(0, l.product.price - l.discount) * l.qty,
+    0,
+  );
+  const origAfterDiscount =
     sale.afterDiscount ??
     Math.max(
       0,
-      sale.items.reduce((a, l) => a + (l.product.price - l.discount) * l.qty, 0) -
+      origLineAfterSum -
         Math.max(
           0,
           sale.discount -
             sale.items.reduce((a, l) => a + l.discount * l.qty, 0),
         ),
     );
-  const discount = Math.max(0, mrp - afterDiscount);
-  const purchasePrice = Math.round(
-    sale.items.reduce((sum, l) => {
+
+  const eff = effectiveSaleLines(sale);
+  if (eff.returnStatus === 'full') {
+    return {
+      mrp: 0,
+      discount: 0,
+      afterDiscount: 0,
+      purchasePrice: 0,
+      profitAmount: 0,
+      tax: 0,
+      payable: 0,
+    };
+  }
+
+  const netPurchasePrice = Math.round(
+    eff.lines.reduce((sum, { line: l, netQty }) => {
+      if (!netQty) return sum;
       const unitCost =
         (l.product.cost ?? 0) > 0
           ? l.product.cost
           : (prodCostById?.get(l.product.id) ?? l.product.cost ?? 0);
-      return sum + unitCost * l.qty;
+      return sum + unitCost * netQty;
     }, 0),
   );
-  const profitAmount = Math.round(afterDiscount - purchasePrice);
+
+  if (eff.returnStatus === 'none') {
+    const discount = Math.max(0, origMrp - origAfterDiscount);
+    const profitAmount = Math.round(origAfterDiscount - netPurchasePrice);
+    return {
+      mrp: origMrp,
+      discount,
+      afterDiscount: origAfterDiscount,
+      purchasePrice: netPurchasePrice,
+      profitAmount,
+      tax: sale.tax,
+      payable: sale.total,
+    };
+  }
+
+  const netMrp = Math.round(
+    eff.lines.reduce(
+      (sum, { line: l, netQty }) =>
+        sum + Math.max(l.product.mrp || l.product.price, l.product.price) * netQty,
+      0,
+    ),
+  );
+  const netLineAfterSum = eff.lines.reduce(
+    (sum, { line: l, netQty }) =>
+      sum + Math.max(0, l.product.price - l.discount) * netQty,
+    0,
+  );
+  const ratio =
+    origLineAfterSum > 0
+      ? netLineAfterSum / origLineAfterSum
+      : eff.totalSoldQty > 0
+        ? eff.netQty / eff.totalSoldQty
+        : 0;
+  const afterDiscount = Math.round(origAfterDiscount * ratio);
+  const discount = Math.max(0, netMrp - afterDiscount);
+  const profitAmount = Math.round(afterDiscount - netPurchasePrice);
+  const tax = Math.round(sale.tax * ratio * 100) / 100;
+  const payable = Math.round(sale.total * ratio);
   return {
-    mrp,
+    mrp: netMrp,
     discount,
     afterDiscount,
-    purchasePrice,
+    purchasePrice: netPurchasePrice,
     profitAmount,
-    tax: sale.tax,
-    payable: sale.total,
+    tax,
+    payable,
   };
 }
 
@@ -358,12 +471,17 @@ export function buildItemSalesReport(products: Product[], sales: Sale[]) {
     { qty: number; mrp: number; salePrice: number; cost: number; fallback?: Product }
   >();
   for (const s of sales) {
-    const sAmt = saleAmounts(s);
-    const lineAfterSum = s.items.reduce(
+    const eff = effectiveSaleLines(s);
+    if (eff.returnStatus === 'full' || !eff.netQty) continue;
+    const sAmt = saleAmounts(s, products);
+    const keptLines = eff.lines
+      .filter((x) => x.netQty > 0)
+      .map((x) => ({ ...x.line, qty: x.netQty }));
+    const lineAfterSum = keptLines.reduce(
       (sum, l) => sum + lineAmounts(l).afterDiscount,
       0,
     );
-    for (const l of s.items) {
+    for (const l of keptLines) {
       const la = lineAmounts(l);
       const allocatedSale =
         lineAfterSum > 0

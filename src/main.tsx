@@ -84,6 +84,7 @@ import {
   totals,
   lineAmounts,
   saleAmounts,
+  effectiveSaleLines,
   maxLineUnitDiscount,
   validateStaffDiscount,
   groupProductsByName,
@@ -375,6 +376,7 @@ function App() {
   const [expEndDate, setExpEndDate] = useState('');
   const [expSearch, setExpSearch] = useState('');
   const [payFilter, setPayFilter] = useState('All payments');
+  const [showReturnedSales, setShowReturnedSales] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [qrQuantities, setQrQuantities] = useState<Record<string, number>>({});
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
@@ -1287,10 +1289,19 @@ function App() {
   }
 
   const sales = db.sales.filter((s) => dateMatches(s.date)),
+    activeSales = sales.filter(
+      (s) => effectiveSaleLines(s).returnStatus !== 'full',
+    ),
     filteredReturns = db.returns.filter((r) => dateMatches(r.date)),
-    revenue = sales.reduce((a, s) => a + s.total, 0),
+    revenue = sales.reduce(
+      (a, s) => a + saleAmounts(s, db.products).payable,
+      0,
+    ),
     salesMrp = sales.reduce((a, s) => a + saleAmounts(s, db.products).mrp, 0),
-    salesDiscount = sales.reduce((a, s) => a + saleAmounts(s, db.products).discount, 0),
+    salesDiscount = sales.reduce(
+      (a, s) => a + saleAmounts(s, db.products).discount,
+      0,
+    ),
     salesAfterDiscount = sales.reduce(
       (a, s) => a + saleAmounts(s, db.products).afterDiscount,
       0,
@@ -1300,7 +1311,7 @@ function App() {
       0,
     ),
     soldUnitsCount = sales.reduce(
-      (a, s) => a + s.items.reduce((n, l) => n + l.qty, 0),
+      (a, s) => a + effectiveSaleLines(s).netQty,
       0,
     ),
     purchaseEntriesSum = db.purchases
@@ -1308,11 +1319,7 @@ function App() {
       .reduce((a, p) => a + Number(p.amount ?? 0), 0),
     refunds = filteredReturns.reduce((a, r) => a + r.refund, 0),
     profit = sales.reduce(
-      (a, s) =>
-        a +
-        s.total -
-        s.tax -
-        saleAmounts(s, db.products).purchasePrice,
+      (a, s) => a + saleAmounts(s, db.products).profitAmount,
       0,
     ),
     expense = db.expenses
@@ -1329,13 +1336,12 @@ function App() {
     );
     return {
       name: d.toLocaleDateString('en', { weekday: 'short' }),
-      sales: matching.reduce((a, s) => a + s.total, 0),
+      sales: matching.reduce(
+        (a, s) => a + saleAmounts(s, db.products).payable,
+        0,
+      ),
       profit: matching.reduce(
-        (a, s) =>
-          a +
-          s.total -
-          s.tax -
-          s.items.reduce((n, l) => n + l.product.cost * l.qty, 0),
+        (a, s) => a + saleAmounts(s, db.products).profitAmount,
         0,
       ),
     };
@@ -1345,7 +1351,7 @@ function App() {
     name,
     value: sales
       .filter((s) => s.payment === name)
-      .reduce((a, s) => a + s.total, 0),
+      .reduce((a, s) => a + saleAmounts(s, db.products).payable, 0),
   }));
 
   const best = db.products
@@ -1354,9 +1360,9 @@ function App() {
       sold: sales.reduce(
         (a, s) =>
           a +
-          s.items
-            .filter((l) => l.product.id === p.id)
-            .reduce((n, l) => n + l.qty, 0),
+          effectiveSaleLines(s)
+            .lines.filter((x) => x.line.product.id === p.id)
+            .reduce((n, x) => n + x.netQty, 0),
         0,
       ),
     }))
@@ -1635,6 +1641,16 @@ function App() {
             <tbody>
               {list.map((s, idx) => {
                 const a = saleAmounts(s, db.products);
+                const retStatus = effectiveSaleLines(s).returnStatus;
+                const statusLabel =
+                  retStatus === 'full'
+                    ? 'Returned'
+                    : retStatus === 'partial'
+                      ? 'Partial return'
+                      : s.payment === 'Credit'
+                        ? 'Outstanding'
+                        : 'Recorded';
+                const statusWarn = retStatus !== 'none' || s.payment === 'Credit';
                 return (
                   <tr
                     key={s.id}
@@ -1687,9 +1703,9 @@ function App() {
                     </td>
                     <td>
                       <span
-                        className={`badge ${s.payment === 'Credit' ? 'amber' : ''}`}
+                        className={`badge ${statusWarn ? 'amber' : ''}`}
                       >
-                        {s.payment === 'Credit' ? 'Outstanding' : 'Recorded'}
+                        {statusLabel}
                       </span>
                     </td>
                     <td>
@@ -1739,13 +1755,22 @@ function App() {
             )}
           </table>
           {!list.length && (
-            <div className="empty">No transactions in this period.</div>
+            <div className="empty">No active sales in this period.</div>
           )}
         </div>
         <div className="mobile-cards-only">
           {list.map((s, idx) => {
-            const a = saleAmounts(s);
-            const qty = s.items.reduce((q, l) => q + l.qty, 0);
+            const a = saleAmounts(s, db.products);
+            const eff = effectiveSaleLines(s);
+            const qty = eff.netQty;
+            const mobileStatusLabel =
+              eff.returnStatus === 'full'
+                ? 'Returned'
+                : eff.returnStatus === 'partial'
+                  ? 'Partial return'
+                  : s.payment === 'Credit'
+                    ? 'Due'
+                    : 'Paid';
             return (
               <button
                 type="button"
@@ -1766,9 +1791,9 @@ function App() {
                   <div className="mobile-record-badges">
                     <span className="payment-tag">{s.payment}</span>
                     <span
-                      className={`badge ${s.payment === 'Credit' ? 'amber' : ''}`}
+                      className={`badge ${eff.returnStatus !== 'none' || s.payment === 'Credit' ? 'amber' : ''}`}
                     >
-                      {s.payment === 'Credit' ? 'Due' : 'Paid'}
+                      {mobileStatusLabel}
                     </span>
                     <ChevronRight size={14} className="muted" />
                   </div>
@@ -2762,7 +2787,7 @@ function App() {
                       'Total MRP',
                       money(salesMrp),
                       ShoppingBag,
-                      `${sales.length} transactions`,
+                      `${activeSales.length} active${sales.length > activeSales.length ? ` · ${sales.length - activeSales.length} returned` : ''}`,
                     )}
                     {kpi(
                       'Total discount',
@@ -2799,7 +2824,7 @@ function App() {
                       <div className="chart-summary">
                         <strong>{money(revenue)}</strong>
                         <span className="badge">
-                          {sales.length} bills recorded
+                          {activeSales.length} bills recorded
                         </span>
                       </div>
                       <div className="chart">
@@ -3553,8 +3578,13 @@ function App() {
               )}
 
               {page === 'Sales History' && (() => {
+                const returnedCount = sales.filter(
+                  (s) => effectiveSaleLines(s).returnStatus === 'full',
+                ).length;
                 const filteredSales = sales.filter(
                   (s) =>
+                    (showReturnedSales ||
+                      effectiveSaleLines(s).returnStatus !== 'full') &&
                     (s.id + ' ' + s.customer + ' ' + s.payment)
                       .toLowerCase()
                       .includes(search.toLowerCase()) &&
@@ -3591,6 +3621,18 @@ function App() {
                         <option key={x}>{x}</option>
                       ))}
                     </select>
+                    {returnedCount > 0 && (
+                      <label className="check-label">
+                        <input
+                          type="checkbox"
+                          checked={showReturnedSales}
+                          onChange={(e) =>
+                            setShowReturnedSales(e.target.checked)
+                          }
+                        />{' '}
+                        Show returned ({returnedCount})
+                      </label>
+                    )}
                     <Button
                       variant="outline"
                       disabled={!filteredSales.length}
@@ -4011,11 +4053,11 @@ function App() {
                   0,
                 );
                 const allAfterDiscount = db.sales.reduce(
-                  (sum, s) => sum + saleAmounts(s).afterDiscount,
+                  (sum, s) => sum + saleAmounts(s, db.products).afterDiscount,
                   0,
                 );
                 const allGrossProfit = db.sales.reduce(
-                  (sum, s) => sum + saleAmounts(s).profitAmount,
+                  (sum, s) => sum + saleAmounts(s, db.products).profitAmount,
                   0,
                 );
                 const allSalesAfterExpenses = allAfterDiscount - allExpensesSum;
@@ -4324,7 +4366,7 @@ function App() {
                       '1. Total MRP',
                       money(salesMrp),
                       ShoppingBag,
-                      `${sales.length} invoices`,
+                      `${activeSales.length} active${sales.length > activeSales.length ? ` · ${sales.length - activeSales.length} returned` : ''}`,
                     )}
                     {kpi(
                       '2. Total discount',
@@ -4337,13 +4379,15 @@ function App() {
                       '3. After discount sale amount',
                       money(salesAfterDiscount),
                       ChartNoAxesCombined,
-                      `Less returns ${money(refunds)}`,
+                      refunds > 0
+                        ? `Returns refunded ${money(refunds)}`
+                        : 'Net billed after discount',
                     )}
                     {kpi(
                       'Estimated net profit',
-                      money(profit - expense - refunds),
+                      money(profit - expense),
                       Wallet,
-                      `${sales.length} invoices`,
+                      `${activeSales.length} active invoices`,
                       'blue',
                     )}
                   </div>
@@ -5997,7 +6041,10 @@ function App() {
                       0,
                     ),
                   );
-                  const saleAmt = saleAmounts(sale);
+                  const saleAmt = saleAmounts(
+                    { ...sale, returned: {} },
+                    db.products,
+                  );
                   const nowIso = new Date().toISOString();
 
                   const replacement = db.products.find(

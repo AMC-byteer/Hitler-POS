@@ -454,6 +454,95 @@ export async function saveStoreSettingsToSupabase(
   });
 }
 
+export function buildSaleItemRows(
+  sales: Sale[],
+  validProductIds?: Set<string>,
+) {
+  const seenIds = new Set<string>();
+  const rows: Record<string, any>[] = [];
+  for (const s of sales) {
+    s.items.forEach((l, idx) => {
+      const pid =
+        l.product.id && (!validProductIds || validProductIds.has(l.product.id))
+          ? l.product.id
+          : null;
+      const qty = Math.max(1, Math.floor(Number(l.qty) || 1));
+      const unitPrice = Number.isFinite(Number(l.product.price))
+        ? Number(l.product.price)
+        : 0;
+      const rawMrp = Number(l.product.mrp || unitPrice);
+      const unitMrp = Number.isFinite(rawMrp)
+        ? Math.max(rawMrp, unitPrice)
+        : unitPrice;
+      const unitCost = Number.isFinite(Number(l.product.cost))
+        ? Number(l.product.cost)
+        : 0;
+      const discount = Number.isFinite(Number(l.discount))
+        ? Number(l.discount)
+        : 0;
+      const gst = Number.isFinite(Number(l.product.gst))
+        ? Number(l.product.gst)
+        : 0;
+      let id = l.id || saleItemUuid(s.id, idx);
+      if (seenIds.has(id)) {
+        id = saleItemUuid(`${s.id}#dup#${rows.length}`, idx);
+      }
+      seenIds.add(id);
+      rows.push({
+        id,
+        sale_id: s.id,
+        product_id: pid,
+        product_name: String(l.product.name ?? 'Item'),
+        sku: String(l.product.sku ?? ''),
+        size: String(l.product.size ?? ''),
+        color: String(l.product.color ?? ''),
+        qty,
+        unit_mrp: unitMrp,
+        unit_price: unitPrice,
+        unit_cost: unitCost,
+        discount,
+        gst,
+        line_total: Math.max(0, (unitPrice - discount) * qty),
+      });
+    });
+  }
+  return rows;
+}
+
+export async function saveSaleToSupabase(
+  ownerId: string,
+  sale: Sale,
+  validProductIds: Set<string>,
+  validStaffIds: Set<string>,
+  accessToken: string,
+): Promise<boolean> {
+  if (!isSupabaseConfigured() || !ownerId || !accessToken) return false;
+  try {
+    const saleRow = supabaseMappers.saleToRow(sale, ownerId);
+    if (saleRow.staff_id && !validStaffIds.has(String(saleRow.staff_id))) {
+      saleRow.staff_id = null;
+    }
+    await supabaseRequest('/rest/v1/sales?on_conflict=id', {
+      method: 'POST',
+      accessToken,
+      headers: { Prefer: 'resolution=merge-duplicates' },
+      body: JSON.stringify([saleRow]),
+    });
+    const itemRows = buildSaleItemRows([sale], validProductIds);
+    if (itemRows.length) {
+      await supabaseRequest('/rest/v1/sale_items?on_conflict=id', {
+        method: 'POST',
+        accessToken,
+        headers: { Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(itemRows),
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function syncSnapshotToSupabase(
   ownerId: string,
   state: {
@@ -555,37 +644,49 @@ export async function syncSnapshotToSupabase(
     ),
   ]);
 
-  // Phase 2: tables referencing products, staff_members, or customers
+  const validProductIds = new Set(state.products.map((p) => p.id));
+  const validStaffIds = new Set(state.staff.map((st) => st.id));
+  const validSaleIds = new Set(state.sales.map((s) => s.id));
+
+  // Phase 2: parent-dependent tables; chain sale_items directly after sales so unrelated errors never block it
+  const salesRows = state.sales.map((s) => {
+    const row = supabaseMappers.saleToRow(s, ownerId);
+    if (row.staff_id && !validStaffIds.has(String(row.staff_id))) {
+      row.staff_id = null;
+    }
+    return row;
+  });
+  const saleItemRows = buildSaleItemRows(state.sales, validProductIds);
+
   await Promise.all([
+    upsert('sales', salesRows).then(() => upsert('sale_items', saleItemRows)),
     upsert(
       'attendance_sessions',
-      state.attendance.map((a) => ({
-        id: a.id,
-        owner_id: ownerId,
-        staff_id: a.staffId,
-        staff_name: a.staffName,
-        check_in: a.checkIn,
-        check_out: a.checkOut,
-        expires_at: a.expiresAt,
-        source: a.source,
-      })),
-    ),
-    upsert(
-      'sales',
-      state.sales.map((s) => supabaseMappers.saleToRow(s, ownerId)),
+      state.attendance
+        .filter((a) => validStaffIds.has(a.staffId))
+        .map((a) => ({
+          id: a.id,
+          owner_id: ownerId,
+          staff_id: a.staffId,
+          staff_name: a.staffName,
+          check_in: a.checkIn,
+          check_out: a.checkOut,
+          expires_at: a.expiresAt,
+          source: a.source,
+        })),
     ),
     upsert(
       'purchases',
       state.purchases.map((p) => ({
         id: p.id,
         owner_id: ownerId,
-        product_id: p.productId ?? null,
+        product_id: p.productId && validProductIds.has(p.productId) ? p.productId : null,
         product: p.product ?? '',
         supplier: p.supplier ?? '',
-        quantity: p.quantity,
-        price: p.price ?? 0,
-        tax: p.tax ?? 0,
-        amount: p.amount ?? p.total ?? 0,
+        quantity: Math.max(1, Math.floor(Number(p.quantity) || 1)),
+        price: Number(p.price ?? 0) || 0,
+        tax: Number(p.tax ?? 0) || 0,
+        amount: Number(p.amount ?? p.total ?? 0) || 0,
         unpaid: Boolean(p.unpaid),
         date: p.date,
       })),
@@ -595,58 +696,38 @@ export async function syncSnapshotToSupabase(
       state.movements.map((m) => ({
         id: m.id,
         owner_id: ownerId,
-        product_id: m.productId ?? null,
+        product_id: m.productId && validProductIds.has(m.productId) ? m.productId : null,
         product: m.product,
-        quantity: m.quantity,
+        quantity: Math.trunc(Number(m.quantity) || 0),
         reason: m.reason ?? '',
         date: m.date,
       })),
     ),
   ]);
 
-  const saleItemRows = state.sales.flatMap((s) =>
-    s.items.map((l, idx) => ({
-      sale_id: s.id,
-      product_id: l.product.id || null,
-      product_name: l.product.name,
-      sku: l.product.sku,
-      size: l.product.size,
-      color: l.product.color,
-      qty: l.qty,
-      unit_mrp: Math.max(l.product.mrp || l.product.price, l.product.price),
-      unit_price: l.product.price,
-      unit_cost: l.product.cost ?? 0,
-      discount: l.discount,
-      gst: l.product.gst,
-      line_total: Math.max(0, (l.product.price - l.discount) * l.qty),
-      id: l.id || saleItemUuid(s.id, idx),
-    })),
-  );
-
-  // Phase 3: child tables referencing sales (must run after sales commit so FK & RLS pass)
-  await Promise.all([
-    upsert('sale_items', saleItemRows),
-    upsert(
-      'returns',
-      state.returns.map((r) => ({
+  // Phase 3: returns (depends on committed sales & products)
+  await upsert(
+    'returns',
+    state.returns
+      .filter((r) => validSaleIds.has(r.invoice))
+      .map((r) => ({
         id: r.id,
         owner_id: ownerId,
         invoice: r.invoice,
         date: r.date,
-        product_id: r.productId ?? null,
+        product_id: r.productId && validProductIds.has(r.productId) ? r.productId : null,
         product: r.product,
         sku: r.sku ?? '',
-        qty: r.qty,
+        qty: Math.max(1, Math.floor(Number(r.qty) || 1)),
         reason: r.reason ?? '',
-        refund: r.refund ?? 0,
-        mrp: r.mrp ?? 0,
-        discount: r.discount ?? 0,
-        sale_price: r.salePrice ?? 0,
+        refund: Number(r.refund ?? 0) || 0,
+        mrp: Number(r.mrp ?? 0) || 0,
+        discount: Number(r.discount ?? 0) || 0,
+        sale_price: Number(r.salePrice ?? 0) || 0,
         sellable: r.sellable !== false,
         method: r.method ?? 'Cash',
       })),
-    ),
-  ]);
+  );
 
   // Prune any stray/duplicate sale_items rows for synced invoices whose IDs are not active
   if (saleItemRows.length) {
@@ -661,10 +742,12 @@ export async function syncSnapshotToSupabase(
       const batch = saleIds.slice(i, i + 40);
       const keepIds = batch.flatMap((sid) => keepIdsBySale.get(sid) ?? []);
       if (!keepIds.length) continue;
-      const saleList = batch.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
-      const idList = keepIds.join(',');
+      const saleList = batch
+        .map((id) => `"${encodeURIComponent(id.replace(/"/g, ''))}"`)
+        .join(',');
+      const idList = keepIds.map((id) => encodeURIComponent(id)).join(',');
       await supabaseRequest(
-        `/rest/v1/sale_items?sale_id=in.(${encodeURIComponent(saleList)})&id=not.in.(${encodeURIComponent(idList)})`,
+        `/rest/v1/sale_items?sale_id=in.(${saleList})&id=not.in.(${idList})`,
         { method: 'DELETE', accessToken },
       ).catch(() => {});
     }

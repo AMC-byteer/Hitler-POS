@@ -141,6 +141,8 @@ import {
   verifyDailyStaffCodeRemote,
   deleteProductFromSupabase,
   deleteStaffFromSupabase,
+  saveSaleToSupabase,
+  saleItemUuid,
 } from './lib/supabase';
 import {
   generateRandomDailyCode,
@@ -1149,12 +1151,16 @@ function App() {
     const saleCustomerName =
       existingCustomer?.name ||
       (customer !== 'Walk-in customer' ? customer : cleanPhone);
+    const saleId = `${db.settings.prefix}-${db.sequence}`;
     const sale: Sale = {
-      id: `${db.settings.prefix}-${db.sequence}`,
+      id: saleId,
       date: new Date().toISOString(),
       customer: saleCustomerName,
       customerPhone: cleanPhone,
-      items: cart,
+      items: cart.map((l, idx) => ({
+        ...l,
+        id: l.id || saleItemUuid(saleId, idx),
+      })),
       mrpTotal: total.mrpTotal,
       subtotal: total.subtotal,
       discount: total.totalDiscount,
@@ -1168,6 +1174,15 @@ function App() {
         : currentOwner?.name || 'Store Owner',
       staffId: isStaff ? currentStaff?.id : undefined,
     };
+    if (isSupabaseConfigured() && sbToken && activeOwnerId) {
+      void saveSaleToSupabase(
+        activeOwnerId,
+        sale,
+        new Set(db.products.map((p) => p.id)),
+        new Set(db.staff.map((st) => st.id)),
+        sbToken,
+      );
+    }
     mutate((s) => {
       const alreadySaved = s.customers.find(
         (c) =>

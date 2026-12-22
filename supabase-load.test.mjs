@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/lib/supabase.ts'],bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env':JSON.stringify({VITE_SUPABASE_URL:'https://cloud-test.invalid',VITE_SUPABASE_ANON_KEY:'test-public-key'})}});
-const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase,dedupeCloudSaleItems}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase,dedupeCloudSaleItems,saveSaleToSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('fresh-device cloud load sends the Owner token to every table and retains core records if an optional table fails',async()=>{
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,options)=>{
@@ -144,4 +144,61 @@ test('dedupeCloudSaleItems repairs duplicate INV-1001 rows when summed MRP excee
   const validMulti=dedupeCloudSaleItems('INV-1002',1270,raw);
   assert.equal(validMulti.repaired,false);
   assert.equal(validMulti.items.length,2);
+});
+
+test('syncSnapshotToSupabase nullifies deleted product_id/staff_id and saves sale_items even with stale refs',async()=>{
+  const original=globalThis.fetch;
+  const bodies={};
+  const order=[];
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url).pathname.replace('/rest/v1/','');
+    if(options.method==='POST'){
+      order.push(path);
+      if(options.body)bodies[path]=JSON.parse(options.body);
+    }
+    return new Response('',{status:201});
+  };
+  try{
+    const liveProd={id:'live-1',name:'5-SLEEVE 3',category:'Shirts',brand:'',size:'XL',color:'',price:595,mrp:595,cost:350,gst:0,stock:3,min:5,sku:'5S-XL',image:'',supplier:'',hsn:''};
+    const deletedProd={...liveProd,id:'deleted-prod'};
+    await syncSnapshotToSupabase('owner-123',{
+      products:[liveProd],
+      staff:[],
+      attendance:[{id:'att-1',staffId:'deleted-staff',staffName:'Karthi',checkIn:'2026-12-21T08:00:00Z',checkOut:null,expiresAt:'2026-12-21T13:00:00Z',source:'face-id'}],
+      customers:[],suppliers:[],
+      sales:[{id:'INV-1002',date:'2026-12-22',customer:'9207608140',items:[{product:deletedProd,qty:1,discount:95}],mrpTotal:595,subtotal:595,discount:95,afterDiscount:500,tax:0,total:500,payment:'Cash',cashier:'OWNER SHOP',staffId:'deleted-staff'}],
+      expenses:[],returns:[],purchases:[],movements:[],held:[],
+      settings:{name:'HITLER',address:'',phone:'',gstin:'',prefix:'INV',gst:0,inclusive:true,upi:'',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+      sequence:1003,
+    },'signed-owner-token');
+    assert.ok(order.indexOf('sales')<order.indexOf('sale_items'));
+    assert.equal(bodies.attendance_sessions,undefined);
+    assert.equal(bodies.sales[0].staff_id,null);
+    assert.equal(bodies.sale_items[0].product_id,null);
+    assert.equal(bodies.sale_items[0].unit_cost,350);
+  }finally{globalThis.fetch=original;}
+});
+
+test('saveSaleToSupabase commits sale header before sale_items with validated FK',async()=>{
+  const original=globalThis.fetch;
+  const order=[];
+  const bodies={};
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url).pathname.replace('/rest/v1/','');
+    order.push(path);
+    if(options.body)bodies[path]=JSON.parse(options.body);
+    return new Response('',{status:201});
+  };
+  try{
+    const prod={id:'live-1',name:'5-SLEEVE 3',category:'Shirts',brand:'',size:'XL',color:'',price:595,mrp:595,cost:350,gst:0,stock:4,min:5,sku:'5S-XL',image:'',supplier:'',hsn:''};
+    const ok=await saveSaleToSupabase('owner-123',{
+      id:'INV-1002',date:'2026-12-22',customer:'9207608140',
+      items:[{product:prod,qty:1,discount:95}],
+      mrpTotal:595,subtotal:595,discount:95,afterDiscount:500,tax:0,total:500,payment:'Cash',cashier:'OWNER SHOP',
+    },new Set(['live-1']),new Set(),'tok-1');
+    assert.equal(ok,true);
+    assert.deepEqual(order,['sales','sale_items']);
+    assert.equal(bodies.sale_items[0].product_id,'live-1');
+    assert.equal(bodies.sale_items[0].unit_cost,350);
+  }finally{globalThis.fetch=original;}
 });

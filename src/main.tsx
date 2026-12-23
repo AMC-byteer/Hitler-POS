@@ -145,11 +145,14 @@ import {
   saleItemUuid,
 } from './lib/supabase';
 import {
+  clearCloudDirtyOwner,
   generateRandomDailyCode,
   getEffectiveDailyCode,
+  loadCloudDirtyOwner,
   loadOwnerVault,
   loadStaffDailyUnlock,
   localDateKey,
+  markCloudDirtyOwner,
   matchesSecretCode,
   needsMorningDailyCode,
   saveOwnerVault,
@@ -173,6 +176,8 @@ import './style.css';
 import {
   CloudSession,
   cloudErrorMessage,
+  isAuthExpiredError,
+  mergePendingLocalRecords,
   reconcilePublicStaffDirectory,
   reconcileRemoteStore,
 } from './lib/cloud-session';
@@ -471,19 +476,99 @@ function App() {
   const checkoutLock = useRef(false);
   const cloudSession = useRef(new CloudSession());
   const lastCloudSnapshot = useRef('');
+  const skipNextPullRef = useRef<'adopt' | 'pulling' | null>(null);
+  const refreshInFlightRef = useRef<Promise<string> | null>(null);
+  const lastTokenRefreshAtRef = useRef(Date.now());
+  const latestDbRef = useRef(db);
+  latestDbRef.current = db;
   const [cloudStatus, setCloudStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [cloudError, setCloudError] = useState('');
 
   const notify = (s: string) => setToast(s);
-  const mutate = (fn: (s: State) => State) => setDb((s) => fn(s));
+  const mutate = (fn: (s: State) => State) => {
+    if (
+      logged &&
+      role !== 'Staff' &&
+      activeOwnerId &&
+      !cloudSession.current.canPush(activeOwnerId, sbToken)
+    ) {
+      markCloudDirtyOwner(activeOwnerId);
+    }
+    setDb((s) => fn(s));
+  };
 
-  async function pullFromSupabase(ownerId: string, token: string) {
+  async function refreshCloudToken(
+    skipMode: 'adopt' | 'pulling' = 'adopt',
+  ): Promise<string> {
+    if (refreshInFlightRef.current) return refreshInFlightRef.current;
+    const job = (async () => {
+      if (!isSupabaseConfigured() || !activeOwnerId) return '';
+      const vault = loadOwnerVault();
+      if (!vault?.refreshToken) return '';
+      if (vault.ownerId && vault.ownerId !== activeOwnerId) return '';
+      const refreshed = await refreshOwnerSessionWithSupabase(vault.refreshToken);
+      if (!refreshed?.accessToken) return '';
+      const targetOwnerId = refreshed.ownerId || activeOwnerId;
+      lastTokenRefreshAtRef.current = Date.now();
+      saveOwnerVault({
+        ...vault,
+        ownerId: targetOwnerId,
+        refreshToken: refreshed.refreshToken,
+      });
+      skipNextPullRef.current = skipMode;
+      if (skipMode === 'adopt') {
+        cloudSession.current.adopt(targetOwnerId, refreshed.accessToken);
+      }
+      setSbToken(refreshed.accessToken);
+      return refreshed.accessToken;
+    })();
+    refreshInFlightRef.current = job;
+    try {
+      return await job;
+    } finally {
+      if (refreshInFlightRef.current === job) refreshInFlightRef.current = null;
+    }
+  }
+
+  async function retryCloudSync() {
+    if (!isSupabaseConfigured() || !activeOwnerId) return false;
+    try {
+      let activeToken = sbToken;
+      const fresh = await refreshCloudToken('pulling');
+      if (fresh) activeToken = fresh;
+      if (!activeToken) return false;
+      const hasData = await pullFromSupabase(activeOwnerId, activeToken, false);
+      if (loadCloudDirtyOwner() === activeOwnerId) {
+        const latest = latestDbRef.current;
+        await syncSnapshotToSupabase(activeOwnerId, latest, activeToken);
+        lastCloudSnapshot.current = JSON.stringify(latest);
+        clearCloudDirtyOwner();
+      }
+      notify('Cloud connection restored and synced');
+      return hasData;
+    } catch {
+      return false;
+    }
+  }
+
+  async function pullFromSupabase(
+    ownerId: string,
+    token: string,
+    allowAuthRefresh = true,
+  ): Promise<boolean> {
     const request = cloudSession.current.begin(ownerId, token);
     setCloudStatus('loading');
     setCloudError('');
     try {
     const { loadWarnings, repairedSaleItems, ...remote } = await loadStoreFromSupabase(ownerId, token);
     if (!cloudSession.current.isCurrent(request)) return false;
+    if (allowAuthRefresh && loadWarnings?.some(isAuthExpiredError)) {
+      const freshToken = await refreshCloudToken('pulling');
+      if (freshToken && cloudSession.current.isCurrent(request)) {
+        return pullFromSupabase(ownerId, freshToken, false);
+      }
+    }
+    const hasPendingLocalChanges = loadCloudDirtyOwner() === ownerId;
     const hasRemoteData = Boolean(
       remote.products?.length ||
         remote.staff?.length ||
@@ -496,8 +581,17 @@ function App() {
     );
     {
       setDb((prev) => {
-        const next = reconcileRemoteStore(prev, remote, loadWarnings, dedupeCategories);
-        lastCloudSnapshot.current = repairedSaleItems ? '' : JSON.stringify(next);
+        const reconciled = reconcileRemoteStore(
+          prev,
+          remote,
+          loadWarnings,
+          dedupeCategories,
+        );
+        const next = hasPendingLocalChanges
+          ? mergePendingLocalRecords(prev, reconciled)
+          : reconciled;
+        lastCloudSnapshot.current =
+          repairedSaleItems || hasPendingLocalChanges ? '' : JSON.stringify(next);
         return next;
       });
     }
@@ -526,6 +620,12 @@ function App() {
     setCloudStatus('ready');
     return hasRemoteData;
     } catch (error) {
+      if (allowAuthRefresh && isAuthExpiredError(error)) {
+        const freshToken = await refreshCloudToken('pulling');
+        if (freshToken && cloudSession.current.isCurrent(request)) {
+          return pullFromSupabase(ownerId, freshToken, false);
+        }
+      }
       cloudSession.current.fail(request);
       if (cloudSession.current.isCurrent(request)) {
         setCloudStatus('error');
@@ -574,8 +674,26 @@ function App() {
       if (!cloudSession.current.canPush(activeOwnerId, sbToken)) return;
       const generation = cloudSession.current.generation;
       syncSnapshotToSupabase(activeOwnerId, db, sbToken).then(() => {
-        if (cloudSession.current.isCurrent(generation)) lastCloudSnapshot.current = snapshot;
-      }).catch((error) => {
+        if (cloudSession.current.isCurrent(generation)) {
+          lastCloudSnapshot.current = snapshot;
+          clearCloudDirtyOwner();
+        }
+      }).catch(async (error) => {
+        if (isAuthExpiredError(error)) {
+          const freshToken = await refreshCloudToken('adopt');
+          if (freshToken) {
+            try {
+              const latest = latestDbRef.current;
+              await syncSnapshotToSupabase(activeOwnerId, latest, freshToken);
+              lastCloudSnapshot.current = JSON.stringify(latest);
+              clearCloudDirtyOwner();
+              return;
+            } catch (retryError) {
+              error = retryError;
+            }
+          }
+        }
+        if (activeOwnerId && !isStaff) markCloudDirtyOwner(activeOwnerId);
         cloudSession.current.fail(generation);
         if (cloudSession.current.isCurrent(generation)) {
           setCloudStatus('error');
@@ -585,6 +703,37 @@ function App() {
     }, 900);
     return () => clearTimeout(timer);
   }, [db, logged, sbToken, activeOwnerId, cloudStatus]);
+
+  // Keep Owner Supabase JWT fresh proactively so hourly expiry does not interrupt billing or sync.
+  useEffect(() => {
+    if (!logged || isStaff || !sbToken || !activeOwnerId || !isSupabaseConfigured()) return;
+    const refreshQuietly = () => {
+      void refreshCloudToken('adopt');
+    };
+    const interval = window.setInterval(refreshQuietly, 40 * 60 * 1000);
+    const onFocusOrOnline = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (cloudStatus === 'error') {
+        void retryCloudSync();
+      } else if (Date.now() - lastTokenRefreshAtRef.current > 20 * 60 * 1000) {
+        refreshQuietly();
+      }
+    };
+    const onOnline = () => {
+      if (cloudStatus === 'error') {
+        void retryCloudSync();
+      } else {
+        refreshQuietly();
+      }
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [logged, isStaff, sbToken, activeOwnerId, cloudStatus]);
 
   // Load authoritative staff directory + Face IDs when no Owner token is active (Staff mobile device)
   useEffect(() => {
@@ -605,12 +754,21 @@ function App() {
   // Load cloud data on every authenticated login, including a fresh Android installation.
   useEffect(() => {
     if (logged && sbToken && activeOwnerId && isSupabaseConfigured()) {
-      pullFromSupabase(activeOwnerId, sbToken).catch(() => {});
+      if (skipNextPullRef.current) {
+        const mode = skipNextPullRef.current;
+        skipNextPullRef.current = null;
+        if (mode === 'adopt') cloudSession.current.adopt(activeOwnerId, sbToken);
+      } else {
+        pullFromSupabase(activeOwnerId, sbToken).catch(() => {});
+      }
     } else {
+      skipNextPullRef.current = null;
       cloudSession.current.invalidate();
       setCloudStatus('idle');
     }
-    return () => cloudSession.current.invalidate();
+    return () => {
+      if (!skipNextPullRef.current) cloudSession.current.invalidate();
+    };
   }, [logged, sbToken, activeOwnerId]);
 
   // Persist store state and theme
@@ -2289,6 +2447,7 @@ function App() {
               });
             }
             if (accessToken) {
+              lastTokenRefreshAtRef.current = Date.now();
               setSbToken(accessToken);
             }
             setOwnerSessionUnlocked(true);
@@ -2335,6 +2494,7 @@ function App() {
               });
             }
             if (nextToken) {
+              lastTokenRefreshAtRef.current = Date.now();
               setSbToken(nextToken);
             }
             setOwnerSessionUnlocked(true);
@@ -2660,7 +2820,20 @@ function App() {
               <strong>Cloud data is not available</strong>
               <p>{cloudError}</p>
               <p>Automatic uploads are paused. Your saved records have not been cleared.</p>
-              <Button variant="outline" onClick={() => pullFromSupabase(activeOwnerId, sbToken).catch(() => {})}>Retry cloud load</Button>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                <Button variant="outline" onClick={() => void retryCloudSync()}>
+                  Reconnect &amp; sync
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setSbToken('');
+                    setLogged(false);
+                  }}
+                >
+                  Sign in again
+                </Button>
+              </div>
             </div>
           )}
           {isStaff && currentStaff && !activeShift ? (
@@ -4958,6 +5131,7 @@ function App() {
                           tone: 'danger',
                           confirmLabel: 'Clear all data',
                           onConfirm: () => {
+                            clearCloudDirtyOwner();
                             setDb(seed());
                             setCart([]);
                             notify('All store records cleared');

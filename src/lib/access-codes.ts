@@ -133,3 +133,26 @@ export function saveStaffDailyUnlock(unlock: StaffDailyUnlock): void {
     localStorage.setItem(STAFF_DAILY_UNLOCK_KEY, JSON.stringify(unlock));
   } catch {}
 }
+
+const CLOUD_DIRTY_OWNER_KEY = 'urban-pos-cloud-dirty-owner-v1';
+
+export function loadCloudDirtyOwner(): string {
+  try {
+    return localStorage.getItem(CLOUD_DIRTY_OWNER_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function markCloudDirtyOwner(ownerId: string): void {
+  if (!ownerId) return;
+  try {
+    localStorage.setItem(CLOUD_DIRTY_OWNER_KEY, ownerId);
+  } catch {}
+}
+
+export function clearCloudDirtyOwner(): void {
+  try {
+    localStorage.removeItem(CLOUD_DIRTY_OWNER_KEY);
+  } catch {}
+}

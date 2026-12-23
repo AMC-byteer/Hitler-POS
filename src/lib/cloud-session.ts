@@ -24,15 +24,24 @@ export class CloudSession {
     if (this.isCurrent(generation)) this.ready = false;
   }
   invalidate() { this.begin('', ''); }
+  adopt(ownerId: string, token: string) {
+    const req = this.begin(ownerId, token);
+    return this.finish(req);
+  }
   canPush(ownerId: string, token: string) {
     return this.ready && Boolean(ownerId && token) && this.ownerId === ownerId && this.token === token;
   }
 }
 
+export function isAuthExpiredError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return /401|jwt expired|invalid jwt|token.*expired/i.test(text);
+}
+
 export function cloudErrorMessage(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  if (/401|jwt expired|invalid jwt|token.*expired/i.test(text))
-    return 'Your cloud session has expired. Sign out and sign in again with the same Owner account.';
+  if (isAuthExpiredError(text))
+    return 'Your cloud session has expired. Click "Reconnect & sync" or sign in again with the same Owner account — your local records are safe.';
   if (/403|permission denied|row.level security/i.test(text))
     return 'The database denied access to this store. Check the Owner account and its database permissions.';
   return `Cloud data could not be loaded or saved. ${text}`;
@@ -127,6 +136,32 @@ export function reconcileRemoteStore(
         }
       : prev.settings,
     sequence: remote.sequence ?? prev.sequence,
+  };
+}
+
+/**
+ * Merge unsynced local changes created while offline/expired back into a fresh cloud snapshot
+ * so reconnecting or re-signing-in never loses local sales, purchases, products, or edits.
+ */
+export function mergePendingLocalRecords(prev: State, pulled: State): State {
+  const mergeById = <T extends { id: string }>(localArr: T[], remoteArr: T[]): T[] => {
+    const localIds = new Set(localArr.map((x) => x.id));
+    return [...localArr, ...remoteArr.filter((x) => !localIds.has(x.id))];
+  };
+  return {
+    ...pulled,
+    products: mergeById(prev.products, pulled.products),
+    staff: mergeById(prev.staff, pulled.staff),
+    attendance: mergeById(prev.attendance, pulled.attendance),
+    suppliers: mergeById(prev.suppliers, pulled.suppliers),
+    customers: mergeById(prev.customers, pulled.customers),
+    sales: mergeById(prev.sales, pulled.sales),
+    returns: mergeById(prev.returns, pulled.returns),
+    expenses: mergeById(prev.expenses, pulled.expenses),
+    purchases: mergeById(prev.purchases, pulled.purchases),
+    movements: mergeById(prev.movements, pulled.movements),
+    held: mergeById(prev.held, pulled.held),
+    sequence: Math.max(prev.sequence || 1001, pulled.sequence || 1001),
   };
 }
 

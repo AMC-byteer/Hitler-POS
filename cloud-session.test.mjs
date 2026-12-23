@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   CloudSession,
   cloudErrorMessage,
+  isAuthExpiredError,
+  mergePendingLocalRecords,
   readCloudTable,
   reconcilePublicStaffDirectory,
   reconcileRemoteStore,
@@ -89,4 +91,51 @@ test('reconcileRemoteStore preserves local sale items if cloud sale header arriv
   }, []);
   assert.equal(next.sales[0].items.length, 1);
   assert.equal(next.sales[0].items[0].product.cost, 300);
+});
+
+test('isAuthExpiredError detects expired JWT and 401 responses', () => {
+  assert.equal(isAuthExpiredError(new Error('Cloud error (401): JWT expired')), true);
+  assert.equal(isAuthExpiredError('401 Unauthorized'), true);
+  assert.equal(isAuthExpiredError(new Error('Failed to fetch')), false);
+});
+
+test('CloudSession.adopt preserves ready state across background token refresh', () => {
+  const session = new CloudSession();
+  const req = session.begin('owner-1', 'old-token');
+  session.finish(req);
+  assert.equal(session.canPush('owner-1', 'old-token'), true);
+
+  session.adopt('owner-1', 'fresh-token');
+  assert.equal(session.canPush('owner-1', 'fresh-token'), true);
+  assert.equal(session.canPush('owner-1', 'old-token'), false);
+  assert.equal(session.isCurrent(req), false);
+});
+
+test('mergePendingLocalRecords preserves unsynced local records when reconnecting to cloud', () => {
+  const prodCloud = { id: 'p1', name: 'SHIRT A', category: 'Shirts', brand: '', size: 'M', color: '', price: 500, cost: 250, mrp: 500, gst: 0, stock: 5, min: 2, sku: 'S1', image: '', supplier: '', hsn: '' };
+  const prodLocal = { id: 'p2', name: 'SHIRT B', category: 'Shirts', brand: '', size: 'L', color: '', price: 700, cost: 350, mrp: 700, gst: 0, stock: 3, min: 2, sku: 'S2', image: '', supplier: '', hsn: '' };
+  const saleCloud = { id: 'INV-1001', date: '2026-12-22T09:00:00Z', customer: '9999999999', items: [], mrpTotal: 500, subtotal: 500, discount: 0, afterDiscount: 500, tax: 0, total: 500, payment: 'Cash', cashier: 'Owner' };
+  const saleLocal = { id: 'INV-1002', date: '2026-12-23T08:00:00Z', customer: '8888888888', items: [], mrpTotal: 700, subtotal: 700, discount: 0, afterDiscount: 700, tax: 0, total: 700, payment: 'UPI', cashier: 'Owner' };
+
+  const localPending = {
+    ...seed(),
+    sequence: 1003,
+    products: [prodLocal, { ...prodCloud, stock: 4 }],
+    sales: [saleLocal, saleCloud],
+    expenses: [{ id: 'e1', date: '2026-12-23', category: 'Rent', title: 'Shop Rent', amount: 6000, payment: 'Cash', note: '' }],
+  };
+  const pulledCloud = {
+    ...seed(),
+    sequence: 1002,
+    products: [prodCloud],
+    sales: [saleCloud],
+    expenses: [],
+  };
+
+  const merged = mergePendingLocalRecords(localPending, pulledCloud);
+  assert.equal(merged.sequence, 1003);
+  assert.equal(merged.products.length, 2);
+  assert.equal(merged.products.find((p) => p.id === 'p1')?.stock, 4);
+  assert.equal(merged.sales.map((s) => s.id).join(','), 'INV-1002,INV-1001');
+  assert.equal(merged.expenses.length, 1);
 });

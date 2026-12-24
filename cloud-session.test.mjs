@@ -5,6 +5,7 @@ import {
   cloudErrorMessage,
   isAuthExpiredError,
   mergePendingLocalRecords,
+  nextAvailableSequence,
   readCloudTable,
   reconcilePublicStaffDirectory,
   reconcileRemoteStore,
@@ -138,4 +139,21 @@ test('mergePendingLocalRecords preserves unsynced local records when reconnectin
   assert.equal(merged.products.find((p) => p.id === 'p1')?.stock, 4);
   assert.equal(merged.sales.map((s) => s.id).join(','), 'INV-1002,INV-1001');
   assert.equal(merged.expenses.length, 1);
+});
+
+test('nextAvailableSequence & reconcileRemoteStore advance stale sequence past existing sales', () => {
+  const prev = seed();
+  const next = reconcileRemoteStore(
+    prev,
+    {
+      sequence: 1012,
+      sales: [
+        { id: 'INV-1011', date: '2026-12-24T08:00:00Z', customer: 'Walk-in', items: [], mrpTotal: 100, subtotal: 100, discount: 0, afterDiscount: 100, tax: 0, total: 100, payment: 'Cash', cashier: 'Owner' },
+        { id: 'INV-1012', date: '2026-12-24T09:00:00Z', customer: 'Walk-in', items: [], mrpTotal: 200, subtotal: 200, discount: 0, afterDiscount: 200, tax: 0, total: 200, payment: 'Cash', cashier: 'Owner' },
+      ],
+    },
+    [],
+  );
+  assert.equal(next.sequence, 1013);
+  assert.equal(nextAvailableSequence('INV', 1001, []), 1001);
 });

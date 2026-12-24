@@ -66,6 +66,26 @@ function tableFailed(loadWarnings: string[], table: string): boolean {
  * Successfully loaded cloud tables are authoritative (even when empty, e.g. after a DB wipe);
  * only a table whose fetch warned falls back to the cached local array.
  */
+export function nextAvailableSequence(
+  prefix: string,
+  currentSequence: number,
+  sales: Array<{ id: string }>,
+): number {
+  const cleanPrefix = `${prefix || 'INV'}-`;
+  const used = new Set(sales.map((s) => s.id));
+  let highest = 0;
+  for (const s of sales) {
+    if (s.id.startsWith(cleanPrefix)) {
+      const n = Number(s.id.slice(cleanPrefix.length));
+      if (Number.isInteger(n) && n > highest) highest = n;
+    }
+  }
+  const base = Math.max(1, Math.floor(Number(currentSequence) || 1001));
+  let candidate = Math.max(base, highest + 1);
+  while (used.has(`${prefix || 'INV'}-${candidate}`)) candidate += 1;
+  return candidate;
+}
+
 export function reconcileRemoteStore(
   prev: State,
   remote: Partial<State>,
@@ -92,6 +112,16 @@ export function reconcileRemoteStore(
           ...(prev.categories ?? []),
           ...(remote.categories ?? []),
         ]);
+
+  const nextSettings = remote.settings
+    ? {
+        ...prev.settings,
+        ...remote.settings,
+        ownerSecretCode: prev.settings.ownerSecretCode || '',
+        dailyStaffCode: prev.settings.dailyStaffCode || '',
+        dailyStaffCodeDate: prev.settings.dailyStaffCodeDate || '',
+      }
+    : prev.settings;
 
   return {
     ...prev,
@@ -126,16 +156,12 @@ export function reconcileRemoteStore(
     held: tableFailed(loadWarnings, 'held_bills')
       ? prev.held
       : (remote.held ?? []),
-    settings: remote.settings
-      ? {
-          ...prev.settings,
-          ...remote.settings,
-          ownerSecretCode: prev.settings.ownerSecretCode || '',
-          dailyStaffCode: prev.settings.dailyStaffCode || '',
-          dailyStaffCodeDate: prev.settings.dailyStaffCodeDate || '',
-        }
-      : prev.settings,
-    sequence: remote.sequence ?? prev.sequence,
+    settings: nextSettings,
+    sequence: nextAvailableSequence(
+      nextSettings.prefix,
+      remote.sequence ?? prev.sequence,
+      nextSales,
+    ),
   };
 }
 
@@ -148,6 +174,7 @@ export function mergePendingLocalRecords(prev: State, pulled: State): State {
     const localIds = new Set(localArr.map((x) => x.id));
     return [...localArr, ...remoteArr.filter((x) => !localIds.has(x.id))];
   };
+  const mergedSales = mergeById(prev.sales, pulled.sales);
   return {
     ...pulled,
     products: mergeById(prev.products, pulled.products),
@@ -155,13 +182,17 @@ export function mergePendingLocalRecords(prev: State, pulled: State): State {
     attendance: mergeById(prev.attendance, pulled.attendance),
     suppliers: mergeById(prev.suppliers, pulled.suppliers),
     customers: mergeById(prev.customers, pulled.customers),
-    sales: mergeById(prev.sales, pulled.sales),
+    sales: mergedSales,
     returns: mergeById(prev.returns, pulled.returns),
     expenses: mergeById(prev.expenses, pulled.expenses),
     purchases: mergeById(prev.purchases, pulled.purchases),
     movements: mergeById(prev.movements, pulled.movements),
     held: mergeById(prev.held, pulled.held),
-    sequence: Math.max(prev.sequence || 1001, pulled.sequence || 1001),
+    sequence: nextAvailableSequence(
+      pulled.settings.prefix,
+      Math.max(prev.sequence || 1001, pulled.sequence || 1001),
+      mergedSales,
+    ),
   };
 }
 

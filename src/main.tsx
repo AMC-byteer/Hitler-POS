@@ -178,6 +178,7 @@ import {
   cloudErrorMessage,
   isAuthExpiredError,
   mergePendingLocalRecords,
+  nextAvailableSequence,
   reconcilePublicStaffDirectory,
   reconcileRemoteStore,
 } from './lib/cloud-session';
@@ -1303,10 +1304,11 @@ function App() {
       )
     )
       return notify('Stock changed. Review quantities.');
-    if (db.sales.some((s) => s.id === db.settings.prefix + '-' + db.sequence))
-      return notify(
-        'Invoice number already exists. Choose a new number in Settings.',
-      );
+    const resolvedSeq = nextAvailableSequence(
+      db.settings.prefix,
+      db.sequence,
+      db.sales,
+    );
     checkoutLock.current = true;
     const cleanPhone = customerPhone.trim();
     const digits = normDigits(cleanPhone);
@@ -1318,7 +1320,7 @@ function App() {
     const saleCustomerName =
       existingCustomer?.name ||
       (customer !== 'Walk-in customer' ? customer : cleanPhone);
-    const saleId = `${db.settings.prefix}-${db.sequence}`;
+    const saleId = `${db.settings.prefix}-${resolvedSeq}`;
     const sale: Sale = {
       id: saleId,
       date: new Date().toISOString(),
@@ -1373,7 +1375,7 @@ function App() {
           ];
       return {
         ...s,
-        sequence: s.sequence + 1,
+        sequence: Math.max(s.sequence + 1, resolvedSeq + 1),
         customers: nextCustomers,
         sales: [sale, ...s.sales],
         products: s.products.map((p) => ({
@@ -2102,7 +2104,8 @@ function App() {
             Current bill <span className="count">{count}</span>
           </h3>
           <p>
-            {db.settings.prefix}-{db.sequence}
+            {db.settings.prefix}-
+            {nextAvailableSequence(db.settings.prefix, db.sequence, db.sales)}
           </p>
         </div>
         <button
@@ -6497,15 +6500,21 @@ function App() {
                     });
                   }
 
-                  mutate((s) => ({
-                    ...s,
-                    returns: [...returnEntries, ...s.returns],
-                    sequence: replacement ? s.sequence + 1 : s.sequence,
-                    sales: [
-                      ...(replacement && repTotals
-                        ? [
-                            {
-                              id: s.settings.prefix + '-' + s.sequence,
+                  mutate((s) => {
+                    const exchangeSeq = nextAvailableSequence(
+                      s.settings.prefix,
+                      s.sequence,
+                      s.sales,
+                    );
+                    return {
+                      ...s,
+                      returns: [...returnEntries, ...s.returns],
+                      sequence: replacement ? exchangeSeq + 1 : s.sequence,
+                      sales: [
+                        ...(replacement && repTotals
+                          ? [
+                              {
+                                id: s.settings.prefix + '-' + exchangeSeq,
                               date: nowIso,
                               customer: sale.customer,
                               items: [
@@ -6536,7 +6545,8 @@ function App() {
                       return delta ? { ...p, stock: p.stock + delta } : p;
                     }),
                     movements: [...retMovements, ...s.movements],
-                  }));
+                  };
+                  });
                   const totalReturnedQty = returnEntries.reduce(
                     (sum, e) => sum + e.qty,
                     0,

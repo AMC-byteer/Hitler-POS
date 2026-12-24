@@ -220,7 +220,7 @@ if (!fs.existsSync(keystorePath)) {
   ]);
 }
 
-const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.14.apk');
+const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.15.apk');
 run(JAVA, [
   '-jar',
   path.join(TOOLS, 'lib', 'apksigner.jar'),
@@ -250,12 +250,12 @@ const sha256 = crypto.createHash('sha256').update(apkBytes).digest('hex');
 const metadata = {
   file: path.basename(apk),
   package: 'com.kyntrix.hitlerpos',
-  version: '1.0.14',
+  version: '1.0.15',
   minimum_android: '8.0 (API 26)',
   target_sdk: 35,
   website: 'https://hitler-pos.vercel.app/',
   client:
-    'Fix deleted staff re-upload, sequence sale_items cloud sync, prevent duplicate sizes, add 28-42 digit sizes & multi QR quantity selector',
+    'Auto-refresh owner cloud session, preserve unsynced local data, fix sales returns sync & stock restore, item-wise & purchase price reports',
   sha256,
   bytes: apkBytes.length,
 };

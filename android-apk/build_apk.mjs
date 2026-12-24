@@ -220,7 +220,7 @@ if (!fs.existsSync(keystorePath)) {
   ]);
 }
 
-const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.15.apk');
+const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.16.apk');
 run(JAVA, [
   '-jar',
   path.join(TOOLS, 'lib', 'apksigner.jar'),
@@ -250,12 +250,12 @@ const sha256 = crypto.createHash('sha256').update(apkBytes).digest('hex');
 const metadata = {
   file: path.basename(apk),
   package: 'com.kyntrix.hitlerpos',
-  version: '1.0.15',
+  version: '1.0.16',
   minimum_android: '8.0 (API 26)',
   target_sdk: 35,
   website: 'https://hitler-pos.vercel.app/',
   client:
-    'Auto-refresh owner cloud session, preserve unsynced local data, fix sales returns sync & stock restore, item-wise & purchase price reports',
+    'Require cloud link on empty Secret Code unlock, auto-restore Owner vault token, and show Email sign-in prompt when cloud session is unlinked',
   sha256,
   bytes: apkBytes.length,
 };

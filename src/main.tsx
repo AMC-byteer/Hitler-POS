@@ -735,6 +735,15 @@ function App() {
     };
   }, [logged, isStaff, sbToken, activeOwnerId, cloudStatus]);
 
+  // Auto-restore Owner cloud token from vault if logged into Owner workspace without an active JWT
+  useEffect(() => {
+    if (!logged || isStaff || sbToken || !activeOwnerId || !isSupabaseConfigured()) return;
+    const vault = loadOwnerVault();
+    if (vault?.refreshToken && (!vault.ownerId || vault.ownerId === activeOwnerId)) {
+      void refreshCloudToken('pulling');
+    }
+  }, [logged, isStaff, sbToken, activeOwnerId]);
+
   // Load authoritative staff directory + Face IDs when no Owner token is active (Staff mobile device)
   useEffect(() => {
     if (!isSupabaseConfigured() || sbToken) return;
@@ -2470,7 +2479,9 @@ function App() {
               if (refreshed?.accessToken) {
                 nextToken = refreshed.accessToken;
                 nextRefresh = refreshed.refreshToken;
-                if (refreshed.ownerId) resolvedOwnerId = refreshed.ownerId;
+                if (!resolvedOwnerId && refreshed.ownerId) {
+                  resolvedOwnerId = refreshed.ownerId;
+                }
               }
             }
             if (owner) {
@@ -2493,6 +2504,9 @@ function App() {
                 refreshToken: nextRefresh,
               });
             }
+            if (!nextToken && isSupabaseConfigured() && !latestDbRef.current.products.length) {
+              return false;
+            }
             if (nextToken) {
               lastTokenRefreshAtRef.current = Date.now();
               setSbToken(nextToken);
@@ -2506,6 +2520,7 @@ function App() {
                 ? `Unlocked (${owner?.name ?? 'Owner'}) · Sign in with Email once to resume cloud sync`
                 : `Owner section unlocked (${owner?.name ?? 'Owner'})`,
             );
+            return true;
           }}
           onOwnerSignUp={(payload, accessToken, refreshToken) => {
             const newOwner: OwnerAccount = {
@@ -2814,6 +2829,26 @@ function App() {
         <main className={page === 'New Billing' ? 'billing-main' : ''}>
           {isSupabaseConfigured() && cloudStatus === 'loading' && (
             <div className="info-note" role="status">Loading your products, sales, and customers from the cloud. Please wait...</div>
+          )}
+          {logged && !isStaff && isSupabaseConfigured() && !sbToken && cloudStatus !== 'loading' && cloudStatus !== 'error' && (
+            <div className="cloud-error" role="alert">
+              <strong>Cloud data is not connected on this device</strong>
+              <p>Sign in once with your Owner Email &amp; Password to load your store products, sales, and stock from Supabase.</p>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                <Button variant="outline" onClick={() => void retryCloudSync()}>
+                  Reconnect &amp; sync
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setSbToken('');
+                    setLogged(false);
+                  }}
+                >
+                  Sign in with Email
+                </Button>
+              </div>
+            </div>
           )}
           {cloudStatus === 'error' && (
             <div className="cloud-error" role="alert">

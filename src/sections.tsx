@@ -114,7 +114,7 @@ export function LoginScreen({
     owner: OwnerAccount | null,
     refreshToken?: string,
     secretCode?: string,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onOwnerSignUp: (
     payload: {
       id?: string;
@@ -278,7 +278,12 @@ export function LoginScreen({
         vault?.owner ?? db.owners[0] ?? null;
       setBusy(true);
       try {
-        await onOwnerSecretLogin(matchedOwner, vault?.refreshToken, entered);
+        const opened = await onOwnerSecretLogin(matchedOwner, vault?.refreshToken, entered);
+        if (!opened) {
+          if (!ownerEmail && matchedOwner?.email) setOwnerEmail(matchedOwner.email);
+          setUseEmailLogin(true);
+          setErr('Secret code verified! Enter your Owner Email & Password once on this device to load your store products and sales from the cloud.');
+        }
       } finally {
         setBusy(false);
       }
@@ -292,11 +297,16 @@ export function LoginScreen({
         if (remote.ok) {
           const matchedOwner =
             remote.owner ?? vault?.owner ?? db.owners[0] ?? null;
-          await onOwnerSecretLogin(
+          const opened = await onOwnerSecretLogin(
             matchedOwner,
             vault?.refreshToken,
             entered,
           );
+          if (!opened) {
+            if (!ownerEmail && matchedOwner?.email) setOwnerEmail(matchedOwner.email);
+            setUseEmailLogin(true);
+            setErr('Secret code verified! Enter your Owner Email & Password once on this device to load your store products and sales from the cloud.');
+          }
           return;
         }
       } finally {

@@ -171,7 +171,7 @@ import {
   printElement,
   type LabelPrintLayout,
 } from './lib/print';
-import { BOLD_QR_OPTIONS, startFastQrScanner } from './lib/fast-qr-scanner';
+import { BOLD_QR_OPTIONS, preloadFastQrScanner, startFastQrScanner } from './lib/fast-qr-scanner';
 import './style.css';
 import {
   CloudSession,
@@ -394,6 +394,7 @@ function App() {
   const [billingSizeGroup, setBillingSizeGroup] = useState<ProductGroup | null>(
     null,
   );
+  const [sizePickerQty, setSizePickerQty] = useState<Record<string, number>>({});
   const [period, setPeriod] = useState('This Week');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -1096,18 +1097,23 @@ function App() {
     notify('5-hour Face ID window expired — Face ID re-check-in required.');
   }
 
-  function add(p: Product) {
+  useEffect(() => {
+    setSizePickerQty({});
+  }, [billingSizeGroup?.key]);
+
+  function add(p: Product, requestedQty = 1) {
     const existing = cart.find((l) => l.product.id === p.id);
-    if ((existing?.qty || 0) >= p.stock)
-      return notify('Available stock limit reached');
+    const remaining = Math.max(0, p.stock - (existing?.qty || 0));
+    if (remaining <= 0) return notify('Available stock limit reached');
+    const qtyToAdd = Math.max(1, Math.min(remaining, Math.floor(Number(requestedQty) || 1)));
     setCart((a) =>
       existing
         ? a.map((l) =>
-            l.product.id === p.id ? { ...l, qty: l.qty + 1 } : l,
+            l.product.id === p.id ? { ...l, qty: l.qty + qtyToAdd } : l,
           )
-        : [...a, { product: p, qty: 1, discount: 0 }],
+        : [...a, { product: p, qty: qtyToAdd, discount: 0 }],
     );
-    notify(`${p.name} added to bill`);
+    notify(qtyToAdd > 1 ? `${p.name} × ${qtyToAdd} added to bill` : `${p.name} added to bill`);
   }
 
   function scan(sku: string) {
@@ -1210,8 +1216,8 @@ function App() {
   });
 
   useEffect(() => {
-    if (page === 'New Billing' && !('BarcodeDetector' in window)) {
-      void import('@zxing/browser').catch(() => {});
+    if (page === 'New Billing') {
+      preloadFastQrScanner();
     }
   }, [page]);
 
@@ -5711,7 +5717,6 @@ function App() {
                 name="sku"
                 placeholder="e.g. URB-0001"
                 required
-                autoFocus
               />
             </label>
             <Button type="submit" className="full">
@@ -6572,52 +6577,111 @@ function App() {
           onClose={() => setBillingSizeGroup(null)}
         >
           <div className="size-picker-list">
-            <p className="muted" style={{ marginBottom: 8 }}>
-              Choose a size to add to the current bill ({billingSizeGroup.totalStock} pcs available across {billingSizeGroup.variants.length} sizes).
+            <p className="muted" style={{ marginBottom: 10 }}>
+              Choose size and quantity to add ({billingSizeGroup.totalStock} pcs available across {billingSizeGroup.variants.length} sizes).
             </p>
-            <table className="size-subtable">
-              <thead>
-                <tr>
-                  <th>Size</th>
-                  <th>Colour</th>
-                  <th>MRP</th>
-                  <th>Qty</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {billingSizeGroup.variants.map((v) => {
-                  const mrp = Math.max(v.mrp || v.price, v.price);
-                  return (
-                    <tr key={v.id}>
-                      <td>
-                        <span className="size-badge">{v.size || 'Std'}</span>
-                      </td>
-                      <td>{v.color || '—'}</td>
-                      <td>{money(mrp)}</td>
-                      <td>
-                        <span
-                          className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
-                        >
-                          {v.stock}
-                        </span>
-                      </td>
-                      <td>
-                        <Button
-                          disabled={!v.stock}
-                          onClick={() => {
-                            add({ ...v, mrp, price: mrp });
-                            setBillingSizeGroup(null);
-                          }}
-                        >
-                          <Plus size={14} /> Add
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="size-picker-cards">
+              {billingSizeGroup.variants.map((v) => {
+                const mrp = Math.max(v.mrp || v.price, v.price);
+                const inCart = cart.find((l) => l.product.id === v.id)?.qty || 0;
+                const remaining = Math.max(0, v.stock - inCart);
+                const chosenQty = Math.max(
+                  1,
+                  Math.min(Math.max(1, remaining), sizePickerQty[v.id] ?? 1),
+                );
+                return (
+                  <div
+                    key={v.id}
+                    className={`size-picker-row${remaining <= 0 ? ' out' : ''}`}
+                  >
+                    <div className="size-picker-info">
+                      <span className="size-badge">{v.size || 'Std'}</span>
+                      <div className="size-picker-meta">
+                        <div className="size-picker-top">
+                          <b>{money(mrp)}</b>
+                          <span
+                            className={`badge stock-badge ${v.stock <= v.min ? 'amber' : ''}`}
+                          >
+                            {remaining} left
+                          </span>
+                        </div>
+                        <small>
+                          {v.color || 'Standard'}
+                          {inCart > 0 ? ` · ${inCart} in bill` : ''}
+                        </small>
+                      </div>
+                    </div>
+                    <div className="size-picker-controls">
+                      {remaining > 0 ? (
+                        <>
+                          <div className="size-qty-stepper">
+                            <button
+                              type="button"
+                              aria-label={`Decrease quantity for ${v.size || 'size'}`}
+                              disabled={chosenQty <= 1}
+                              onClick={() =>
+                                setSizePickerQty((prev) => ({
+                                  ...prev,
+                                  [v.id]: Math.max(1, (prev[v.id] ?? 1) - 1),
+                                }))
+                              }
+                            >
+                              −
+                            </button>
+                            <input
+                              type="number"
+                              min={1}
+                              max={remaining}
+                              aria-label={`Quantity for ${v.size || 'size'}`}
+                              value={chosenQty}
+                              onChange={(e) => {
+                                const parsed = Math.max(
+                                  1,
+                                  Math.min(
+                                    remaining,
+                                    Math.floor(Number(e.target.value) || 1),
+                                  ),
+                                );
+                                setSizePickerQty((prev) => ({
+                                  ...prev,
+                                  [v.id]: parsed,
+                                }));
+                              }}
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Increase quantity for ${v.size || 'size'}`}
+                              disabled={chosenQty >= remaining}
+                              onClick={() =>
+                                setSizePickerQty((prev) => ({
+                                  ...prev,
+                                  [v.id]: Math.min(
+                                    remaining,
+                                    (prev[v.id] ?? 1) + 1,
+                                  ),
+                                }))
+                              }
+                            >
+                              +
+                            </button>
+                          </div>
+                          <Button
+                            onClick={() => {
+                              add({ ...v, mrp, price: mrp }, chosenQty);
+                              setBillingSizeGroup(null);
+                            }}
+                          >
+                            <Plus size={14} /> Add
+                          </Button>
+                        </>
+                      ) : (
+                        <span className="badge amber">Out of stock</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </Modal>
       )}

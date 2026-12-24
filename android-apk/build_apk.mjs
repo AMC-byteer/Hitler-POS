@@ -220,7 +220,7 @@ if (!fs.existsSync(keystorePath)) {
   ]);
 }
 
-const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.17.apk');
+const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.18.apk');
 run(JAVA, [
   '-jar',
   path.join(TOOLS, 'lib', 'apksigner.jar'),
@@ -250,12 +250,12 @@ const sha256 = crypto.createHash('sha256').update(apkBytes).digest('hex');
 const metadata = {
   file: path.basename(apk),
   package: 'com.kyntrix.hitlerpos',
-  version: '1.0.17',
+  version: '1.0.18',
   minimum_android: '8.0 (API 26)',
   target_sdk: 35,
   website: 'https://hitler-pos.vercel.app/',
   client:
-    'Auto-advance invoice sequence past existing sales on checkout, return exchange, and cloud pull to prevent duplicate invoice number errors',
+    'Responsive mobile size/quantity selection modal & subtables plus faster hybrid contrast-enhanced QR scanner with ZXing preload',
   sha256,
   bytes: apkBytes.length,
 };

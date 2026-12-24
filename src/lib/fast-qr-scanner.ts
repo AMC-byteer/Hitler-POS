@@ -23,9 +23,24 @@ type NativeBarcodeDetector = {
   ) => Promise<Array<{ rawValue?: string }>>;
 };
 
-type BarcodeDetectorCtor = new (opts?: {
-  formats?: string[];
-}) => NativeBarcodeDetector;
+type BarcodeDetectorCtor = {
+  new (opts?: { formats?: string[] }): NativeBarcodeDetector;
+  getSupportedFormats?: () => Promise<string[]>;
+};
+
+const TARGET_FORMATS = ['qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a'] as const;
+
+let zxingImportPromise: Promise<typeof import('@zxing/browser')> | null = null;
+
+/** Preloads @zxing/browser ahead of time so opening Scan has zero cold-start delay. */
+export function preloadFastQrScanner(): void {
+  if (!zxingImportPromise) {
+    zxingImportPromise = import('@zxing/browser').catch((err) => {
+      zxingImportPromise = null;
+      throw err;
+    });
+  }
+}
 
 /**
  * Picks the best camera stream for instant QR/barcode scanning:
@@ -36,8 +51,9 @@ async function openPreferredCameraStream(
   cameraOffset: number,
 ): Promise<MediaStream> {
   const highResConstraints: MediaTrackConstraints = {
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
+    width: { ideal: 1280, max: 1920 },
+    height: { ideal: 720, max: 1080 },
+    frameRate: { ideal: 30 },
   };
 
   if (cameraOffset === 0) {
@@ -100,9 +116,57 @@ function applyContinuousAutofocus(stream: MediaStream): void {
   } catch {}
 }
 
+/** Stretches luminance on a cropped ROI canvas so faint thermal QRs become pure crisp black/white. */
+export function drawHighContrastRoi(
+  videoEl: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  targetSize = 480,
+  enhanceContrast = false,
+): boolean {
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  if (!vw || !vh) return false;
+  const side = Math.max(160, Math.floor(Math.min(vw, vh) * 0.64));
+  const sx = Math.floor((vw - side) / 2);
+  const sy = Math.floor((vh - side) / 2);
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, targetSize, targetSize);
+
+  if (enhanceContrast) {
+    try {
+      const img = ctx.getImageData(0, 0, targetSize, targetSize);
+      const data = img.data;
+      let min = 255;
+      let max = 0;
+      for (let i = 0; i < data.length; i += 16) {
+        const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+        if (lum < min) min = lum;
+        if (lum > max) max = lum;
+      }
+      const span = max - min;
+      if (span > 24 && span < 210) {
+        const scale = 255 / span;
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+          const v = Math.max(0, Math.min(255, ((lum - min) * scale) | 0));
+          data[i] = v;
+          data[i + 1] = v;
+          data[i + 2] = v;
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+    } catch {}
+  }
+  return true;
+}
+
 /**
- * Starts ultra-fast QR/barcode scanning using hardware-accelerated BarcodeDetector
- * when supported (Android Chrome/Edge/WebView), or fast ZXing QR/1D scanning at 60ms cadence.
+ * Starts ultra-fast QR/barcode scanning using hardware BarcodeDetector (when supported)
+ * alternating full-frame & centered ROI, with an automatic parallel contrast-stretched
+ * ZXing fallback after 650ms so every Android phone locks on quickly.
  */
 export async function startFastQrScanner(
   videoEl: HTMLVideoElement,
@@ -113,19 +177,25 @@ export async function startFastQrScanner(
     throw new Error('Camera API unavailable');
   }
 
+  preloadFastQrScanner();
   const stream = await openPreferredCameraStream(cameraOffset);
   applyContinuousAutofocus(stream);
 
   let stopped = false;
   let zxingControls: { stop: () => void } | null = null;
-  let rafOrTimer: number | null = null;
+  let nativeTimer: number | null = null;
+  let fallbackTimer: number | null = null;
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    if (rafOrTimer !== null) {
-      window.clearTimeout(rafOrTimer);
-      rafOrTimer = null;
+    if (nativeTimer !== null) {
+      window.clearTimeout(nativeTimer);
+      nativeTimer = null;
+    }
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
     }
     try {
       zxingControls?.stop();
@@ -137,6 +207,14 @@ export async function startFastQrScanner(
     });
   };
 
+  const emit = (raw: string | undefined) => {
+    const text = (raw || '').trim();
+    if (!text || stopped) return false;
+    stop();
+    onDetect(text);
+    return true;
+  };
+
   videoEl.srcObject = stream;
   await videoEl.play().catch(() => {});
 
@@ -146,64 +224,96 @@ export async function startFastQrScanner(
 
   if (Detector) {
     try {
-      const detector = new Detector({
-        formats: ['qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a'],
-      });
-      const roiCanvas = document.createElement('canvas');
-      const roiCtx = roiCanvas.getContext('2d', { willReadFrequently: true });
+      const supported = Detector.getSupportedFormats
+        ? await Detector.getSupportedFormats().catch(() => [...TARGET_FORMATS])
+        : [...TARGET_FORMATS];
+      const formats = TARGET_FORMATS.filter((f) => supported.includes(f));
+      if (formats.length) {
+        const detector = new Detector({ formats });
+        const roiCanvas = document.createElement('canvas');
+        const roiCtx = roiCanvas.getContext('2d', { willReadFrequently: true });
+        let frame = 0;
 
-      const tick = async () => {
-        if (stopped) return;
-        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        // If native BarcodeDetector fails to lock quickly (e.g. cold MLKit / glare),
+        // run high-contrast ZXing canvas pass in parallel at 220ms cadence.
+        const startZxingAssist = async () => {
+          if (stopped || !roiCtx) return;
           try {
-            const hits = await detector.detect(videoEl);
-            const value = hits.find((h) => h.rawValue)?.rawValue?.trim();
-            if (value && !stopped) {
-              stop();
-              onDetect(value);
-              return;
-            }
-            // Also probe centered 60% ROI for small printed thermal QR stickers
-            if (roiCtx && !stopped) {
-              const vw = videoEl.videoWidth;
-              const vh = videoEl.videoHeight;
-              const side = Math.max(160, Math.floor(Math.min(vw, vh) * 0.62));
-              const sx = Math.floor((vw - side) / 2);
-              const sy = Math.floor((vh - side) / 2);
-              roiCanvas.width = 480;
-              roiCanvas.height = 480;
-              roiCtx.drawImage(videoEl, sx, sy, side, side, 0, 0, 480, 480);
-              const roiHits = await detector.detect(roiCanvas);
-              const roiVal = roiHits.find((h) => h.rawValue)?.rawValue?.trim();
-              if (roiVal && !stopped) {
-                stop();
-                onDetect(roiVal);
-                return;
+            const { BrowserMultiFormatReader, BarcodeFormat } = await (
+              zxingImportPromise ?? import('@zxing/browser')
+            );
+            if (stopped) return;
+            const reader = new BrowserMultiFormatReader();
+            reader.possibleFormats = [
+              BarcodeFormat.QR_CODE,
+              BarcodeFormat.CODE_128,
+              BarcodeFormat.EAN_13,
+              BarcodeFormat.EAN_8,
+              BarcodeFormat.UPC_A,
+            ];
+            const assistCanvas = document.createElement('canvas');
+            const assistCtx = assistCanvas.getContext('2d', { willReadFrequently: true });
+            const assistTick = () => {
+              if (stopped || !assistCtx) return;
+              if (
+                videoEl.readyState >= 2 &&
+                drawHighContrastRoi(videoEl, assistCanvas, assistCtx, 420, true)
+              ) {
+                try {
+                  const res = reader.decodeFromCanvas(assistCanvas);
+                  if (emit(res?.getText())) return;
+                } catch {}
               }
-            }
+              if (!stopped) {
+                fallbackTimer = window.setTimeout(assistTick, 200);
+              }
+            };
+            assistTick();
           } catch {}
-        }
-        if (!stopped) {
-          rafOrTimer = window.setTimeout(() => {
-            void tick();
-          }, 55);
-        }
-      };
-      void tick();
-      return { stop };
+        };
+
+        fallbackTimer = window.setTimeout(() => {
+          void startZxingAssist();
+        }, 650);
+
+        const tick = async () => {
+          if (stopped) return;
+          if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+            try {
+              const useRoi = frame % 2 === 1 && roiCtx !== null;
+              frame += 1;
+              if (useRoi && roiCtx) {
+                drawHighContrastRoi(videoEl, roiCanvas, roiCtx, 480, frame % 4 === 3);
+                const hits = await detector.detect(roiCanvas);
+                if (emit(hits.find((h) => h.rawValue)?.rawValue)) return;
+              } else {
+                const hits = await detector.detect(videoEl);
+                if (emit(hits.find((h) => h.rawValue)?.rawValue)) return;
+              }
+            } catch {}
+          }
+          if (!stopped) {
+            nativeTimer = window.setTimeout(() => {
+              void tick();
+            }, 32);
+          }
+        };
+        void tick();
+        return { stop };
+      }
     } catch {
       // Fall through to @zxing/browser
     }
   }
 
-  const { BrowserMultiFormatReader, BarcodeFormat } = await import(
-    '@zxing/browser'
+  const { BrowserMultiFormatReader, BarcodeFormat } = await (
+    zxingImportPromise ?? import('@zxing/browser')
   );
   if (stopped) return { stop };
 
   const reader = new BrowserMultiFormatReader(undefined, {
-    delayBetweenScanAttempts: 60,
-    delayBetweenScanSuccess: 150,
+    delayBetweenScanAttempts: 40,
+    delayBetweenScanSuccess: 120,
   });
   reader.possibleFormats = [
     BarcodeFormat.QR_CODE,
@@ -214,11 +324,7 @@ export async function startFastQrScanner(
   ];
   zxingControls = await reader.decodeFromStream(stream, videoEl, (result) => {
     if (result && !stopped) {
-      const text = result.getText().trim();
-      if (text) {
-        stop();
-        onDetect(text);
-      }
+      emit(result.getText());
     }
   });
 

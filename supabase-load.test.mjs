@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/lib/supabase.ts'],bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env':JSON.stringify({VITE_SUPABASE_URL:'https://cloud-test.invalid',VITE_SUPABASE_ANON_KEY:'test-public-key'})}});
-const {loadStoreFromSupabase,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase,dedupeCloudSaleItems,saveSaleToSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {loadStoreFromSupabase,loadStoreForStaffPublic,recordStaffSalePublic,syncSnapshotToSupabase,deleteProductFromSupabase,deleteStaffFromSupabase,dedupeCloudSaleItems,saveSaleToSupabase}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('fresh-device cloud load sends the Owner token to every table and retains core records if an optional table fails',async()=>{
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,options)=>{
@@ -200,5 +200,49 @@ test('saveSaleToSupabase commits sale header before sale_items with validated FK
     assert.deepEqual(order,['sales','sale_items']);
     assert.equal(bodies.sale_items[0].product_id,'live-1');
     assert.equal(bodies.sale_items[0].unit_cost,350);
+  }finally{globalThis.fetch=original;}
+});
+
+test('loadStoreForStaffPublic and recordStaffSalePublic sync staff mobile bills without Owner JWT',async()=>{
+  const original=globalThis.fetch;
+  const calls=[];
+  globalThis.fetch=async(url,options)=>{
+    const path=new URL(url).pathname;
+    const body=options.body?JSON.parse(options.body):{};
+    calls.push({path,body});
+    if(path==='/rest/v1/rpc/record_staff_sale_from_device'){
+      return new Response(JSON.stringify({ok:true,owner_id:'owner-1',sale_id:'INV-1026',next_sequence:1027}),{status:200});
+    }
+    if(path==='/rest/v1/rpc/load_store_for_staff'){
+      return new Response(JSON.stringify({
+        ok:true,
+        owner_id:'owner-1',
+        sequence:1027,
+        settings:{name:'HITLER',prefix:'INV',gst:0,inclusive:true,upi:'kyntrix@upi',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+        products:[{id:'p1',name:'SHIRT',category:'Shirts',brand:'',size:'L',color:'',mrp:695,price:695,cost:0,gst:0,stock:5,min:2,sku:'S-L',image:'',supplier:'',hsn:''}],
+        customers:[],
+        staff:[],
+        attendance:[],
+        sales:[],
+        returns:[],
+      }),{status:200});
+    }
+    return new Response('{}',{status:200});
+  };
+  try{
+    const prod={id:'p1',name:'SHIRT',category:'Shirts',brand:'',size:'L',color:'',price:695,mrp:695,cost:0,gst:0,stock:5,min:2,sku:'S-L',image:'',supplier:'',hsn:''};
+    const rec=await recordStaffSalePublic('owner-1',{
+      id:'INV-1025',date:'2026-12-24T12:00:00Z',customer:'9544469453',
+      items:[{product:prod,qty:1,discount:95}],
+      mrpTotal:695,subtotal:695,discount:95,afterDiscount:600,tax:0,total:600,payment:'Cash',cashier:'Karthi',staffId:'st-1',
+    },{name:'9544469453',phone:'9544469453'});
+    assert.equal(rec.ok,true);
+    assert.equal(rec.saleId,'INV-1026');
+    assert.equal(calls[0].body.p_sale.staffId,'st-1');
+
+    const loaded=await loadStoreForStaffPublic('owner-1');
+    assert.equal(loaded?.ownerId,'owner-1');
+    assert.equal(loaded?.products?.length,1);
+    assert.equal(loaded?.sequence,1027);
   }finally{globalThis.fetch=original;}
 });

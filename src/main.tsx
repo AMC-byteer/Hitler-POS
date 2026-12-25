@@ -130,11 +130,14 @@ import {
 import {
   isSupabaseConfigured,
   loadStoreFromSupabase,
+  loadStoreForStaffPublic,
   syncSnapshotToSupabase,
   testSupabaseConnection,
   fetchStoreStaffPublic,
   pushStaffEnrollmentPublic,
   pushStaffAttendancePublic,
+  recordStaffSalePublic,
+  recordStaffReturnPublic,
   refreshOwnerSessionWithSupabase,
   saveStoreAccessCodesPublic,
   getStoreAccessCodesPublic,
@@ -146,15 +149,18 @@ import {
 } from './lib/supabase';
 import {
   clearCloudDirtyOwner,
+  enqueuePendingStaffOp,
   generateRandomDailyCode,
   getEffectiveDailyCode,
   loadCloudDirtyOwner,
   loadOwnerVault,
+  loadPendingStaffOps,
   loadStaffDailyUnlock,
   localDateKey,
   markCloudDirtyOwner,
   matchesSecretCode,
   needsMorningDailyCode,
+  removePendingStaffOps,
   saveOwnerVault,
   saveStaffDailyUnlock,
 } from './lib/access-codes';
@@ -485,6 +491,8 @@ function App() {
   latestDbRef.current = db;
   const [cloudStatus, setCloudStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [cloudError, setCloudError] = useState('');
+  const [pendingStaffCount, setPendingStaffCount] = useState<number>(() => loadPendingStaffOps().length);
+  const staffSyncInFlightRef = useRef<Promise<boolean> | null>(null);
 
   const notify = (s: string) => setToast(s);
   const mutate = (fn: (s: State) => State) => {
@@ -570,7 +578,22 @@ function App() {
         return pullFromSupabase(ownerId, freshToken, false);
       }
     }
-    const hasPendingLocalChanges = loadCloudDirtyOwner() === ownerId;
+    const nowMsPull = Date.now();
+    const saleFp = (s: Sale) => `${String(s.date).slice(0, 19)}|${Number(s.total)}|${s.customer}`;
+    const remoteSalesArr = Array.isArray(remote.sales) ? remote.sales : [];
+    const remoteFps = new Set(remoteSalesArr.map(saleFp));
+    const localRecentStaffSales =
+      remoteSalesArr.length > 0
+        ? latestDbRef.current.sales.filter((s) => {
+            if (!s.staffId) return false;
+            const ageMs = nowMsPull - new Date(s.date).getTime();
+            return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 3 * 24 * 60 * 60 * 1000 && !remoteFps.has(saleFp(s));
+          })
+        : [];
+    const hasPendingLocalChanges =
+      loadCloudDirtyOwner() === ownerId ||
+      loadPendingStaffOps().some((op) => !op.ownerId || op.ownerId === ownerId) ||
+      localRecentStaffSales.length > 0;
     const hasRemoteData = Boolean(
       remote.products?.length ||
         remote.staff?.length ||
@@ -589,9 +612,37 @@ function App() {
           loadWarnings,
           dedupeCategories,
         );
-        const next = hasPendingLocalChanges
+        const baseNext = hasPendingLocalChanges
           ? mergePendingLocalRecords(prev, reconciled)
           : reconciled;
+        let next = baseNext;
+        if (localRecentStaffSales.length) {
+          const usedIds = new Set(baseNext.sales.map((s) => s.id));
+          let seqCursor = nextAvailableSequence(
+            baseNext.settings.prefix,
+            baseNext.sequence,
+            baseNext.sales,
+          );
+          const extraSales: Sale[] = [];
+          for (const ls of localRecentStaffSales) {
+            if (!usedIds.has(ls.id)) {
+              usedIds.add(ls.id);
+              extraSales.push(ls);
+            } else if (!baseNext.sales.some((bs) => saleFp(bs) === saleFp(ls))) {
+              const newId = `${baseNext.settings.prefix}-${seqCursor}`;
+              usedIds.add(newId);
+              seqCursor += 1;
+              extraSales.push({ ...ls, id: newId });
+            }
+          }
+          if (extraSales.length) {
+            next = {
+              ...baseNext,
+              sequence: nextAvailableSequence(baseNext.settings.prefix, seqCursor, [...extraSales, ...baseNext.sales]),
+              sales: [...extraSales, ...baseNext.sales],
+            };
+          }
+        }
         lastCloudSnapshot.current =
           repairedSaleItems || hasPendingLocalChanges ? '' : JSON.stringify(next);
         return next;
@@ -679,6 +730,15 @@ function App() {
         if (cloudSession.current.isCurrent(generation)) {
           lastCloudSnapshot.current = snapshot;
           clearCloudDirtyOwner();
+          const flushedIds = new Set(
+            loadPendingStaffOps()
+              .filter((op) => !op.ownerId || op.ownerId === activeOwnerId)
+              .map((op) => op.id),
+          );
+          if (flushedIds.size) {
+            removePendingStaffOps(flushedIds);
+            setPendingStaffCount(loadPendingStaffOps().length);
+          }
         }
       }).catch(async (error) => {
         if (isAuthExpiredError(error)) {
@@ -689,6 +749,15 @@ function App() {
               await syncSnapshotToSupabase(activeOwnerId, latest, freshToken);
               lastCloudSnapshot.current = JSON.stringify(latest);
               clearCloudDirtyOwner();
+              const flushedIds = new Set(
+                loadPendingStaffOps()
+                  .filter((op) => !op.ownerId || op.ownerId === activeOwnerId)
+                  .map((op) => op.id),
+              );
+              if (flushedIds.size) {
+                removePendingStaffOps(flushedIds);
+                setPendingStaffCount(loadPendingStaffOps().length);
+              }
               return;
             } catch (retryError) {
               error = retryError;
@@ -746,6 +815,104 @@ function App() {
     }
   }, [logged, isStaff, sbToken, activeOwnerId]);
 
+  async function syncStaffCloud(): Promise<boolean> {
+    if (!isSupabaseConfigured() || sbToken) return false;
+    if (staffSyncInFlightRef.current) return staffSyncInFlightRef.current;
+    const job = (async () => {
+      const pending = loadPendingStaffOps();
+      const succeeded = new Set<string>();
+      for (const op of pending) {
+        const targetOwner = op.ownerId || activeOwnerId;
+        if (op.kind === 'sale') {
+          const res = await recordStaffSalePublic(targetOwner, op.sale, op.customer);
+          if (res.ok) {
+            succeeded.add(op.id);
+            if (res.saleId && res.saleId !== op.sale.id) {
+              const assignedId = res.saleId;
+              setDb((prev) => ({
+                ...prev,
+                sequence: res.nextSequence ? Math.max(prev.sequence, res.nextSequence) : prev.sequence,
+                sales: prev.sales.map((s) => (s.id === op.sale.id ? { ...s, id: assignedId } : s)),
+              }));
+              setInvoice((inv) =>
+                inv && inv.id === op.sale.id ? { ...inv, id: assignedId } : inv,
+              );
+            }
+          }
+        } else if (op.kind === 'return') {
+          const ok = await recordStaffReturnPublic(
+            targetOwner,
+            op.staffId,
+            op.invoiceId,
+            op.returned,
+            op.returns,
+            op.stockDeltas,
+            op.movements,
+          );
+          if (ok) succeeded.add(op.id);
+        }
+      }
+      if (succeeded.size) {
+        removePendingStaffOps(succeeded);
+      }
+      setPendingStaffCount(loadPendingStaffOps().length);
+
+      let remote = await loadStoreForStaffPublic(activeOwnerId);
+      if (!remote) return false;
+      if (remote.ownerId && remote.ownerId !== activeOwnerId) {
+        setActiveOwnerId(remote.ownerId);
+      }
+      const targetOwner = remote.ownerId || activeOwnerId;
+      const saleFp = (s: Sale) => `${String(s.date).slice(0, 19)}|${Number(s.total)}|${s.customer}`;
+      const remoteSalesArr = Array.isArray(remote.sales) ? remote.sales : [];
+      const remoteFps = new Set(remoteSalesArr.map(saleFp));
+      const legacyRecentStaffSales =
+        remoteSalesArr.length > 0
+          ? latestDbRef.current.sales.filter((s) => {
+              if (!s.staffId) return false;
+              const ageMs = Date.now() - new Date(s.date).getTime();
+              return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 3 * 24 * 60 * 60 * 1000 && !remoteFps.has(saleFp(s));
+            })
+          : [];
+      if (legacyRecentStaffSales.length) {
+        let recovered = 0;
+        for (const ls of legacyRecentStaffSales) {
+          const matchedCust = latestDbRef.current.customers.find(
+            (c) => c.name === ls.customer || (ls.customerPhone && c.phone === ls.customerPhone),
+          );
+          const res = await recordStaffSalePublic(targetOwner, ls, matchedCust);
+          if (res.ok) recovered += 1;
+        }
+        if (recovered > 0) {
+          notify(`Recovered & synced ${recovered} local staff ${recovered === 1 ? 'sale' : 'sales'} to cloud`);
+          const refreshed = await loadStoreForStaffPublic(targetOwner);
+          if (refreshed) remote = refreshed;
+        }
+      }
+      setDb((prev) => {
+        const prevCostById = new Map(prev.products.map((p) => [p.id, p.cost]));
+        const next = reconcileRemoteStore(prev, remote, [], dedupeCategories);
+        const withPreservedCost = {
+          ...next,
+          products: next.products.map((p) => ({
+            ...p,
+            cost: p.cost > 0 ? p.cost : (prevCostById.get(p.id) ?? 0),
+          })),
+        };
+        return loadPendingStaffOps().length
+          ? mergePendingLocalRecords(prev, withPreservedCost)
+          : withPreservedCost;
+      });
+      return true;
+    })();
+    staffSyncInFlightRef.current = job;
+    try {
+      return await job;
+    } finally {
+      if (staffSyncInFlightRef.current === job) staffSyncInFlightRef.current = null;
+    }
+  }
+
   // Load authoritative staff directory + Face IDs when no Owner token is active (Staff mobile device)
   useEffect(() => {
     if (!isSupabaseConfigured() || sbToken) return;
@@ -757,10 +924,32 @@ function App() {
       }
       setDb((prev) => reconcilePublicStaffDirectory(prev, res));
     });
+    if (logged && isStaff) {
+      void syncStaffCloud();
+    }
     return () => {
       active = false;
     };
-  }, [sbToken]);
+  }, [sbToken, logged, isStaff]);
+
+  // Keep Staff phone synced periodically & on focus/online when operating without an Owner JWT
+  useEffect(() => {
+    if (!logged || !isStaff || sbToken || !isSupabaseConfigured()) return;
+    const syncNow = () => {
+      void syncStaffCloud();
+    };
+    const interval = window.setInterval(syncNow, 35 * 1000);
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', syncNow);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', syncNow);
+    };
+  }, [logged, isStaff, sbToken, activeOwnerId]);
 
   // Load cloud data on every authenticated login, including a fresh Android installation.
   useEffect(() => {
@@ -1357,6 +1546,36 @@ function App() {
         new Set(db.staff.map((st) => st.id)),
         sbToken,
       );
+    } else if (isSupabaseConfigured() && !sbToken && isStaff && sale.staffId) {
+      const staffCustomer = { name: saleCustomerName, phone: cleanPhone };
+      enqueuePendingStaffOp({
+        kind: 'sale',
+        id: sale.id,
+        ownerId: activeOwnerId,
+        sale,
+        customer: staffCustomer,
+      });
+      setPendingStaffCount(loadPendingStaffOps().length);
+      void recordStaffSalePublic(activeOwnerId, sale, staffCustomer).then((res) => {
+        if (res.ok) {
+          removePendingStaffOps(new Set([sale.id]));
+          setPendingStaffCount(loadPendingStaffOps().length);
+          if (res.ownerId && res.ownerId !== activeOwnerId) {
+            setActiveOwnerId(res.ownerId);
+          }
+          if (res.saleId && res.saleId !== sale.id) {
+            const assignedId = res.saleId;
+            setDb((prev) => ({
+              ...prev,
+              sequence: res.nextSequence ? Math.max(prev.sequence, res.nextSequence) : prev.sequence,
+              sales: prev.sales.map((s) => (s.id === sale.id ? { ...s, id: assignedId } : s)),
+            }));
+            setInvoice((inv) =>
+              inv && inv.id === sale.id ? { ...inv, id: assignedId } : inv,
+            );
+          }
+        }
+      });
     }
     mutate((s) => {
       const alreadySaved = s.customers.find(
@@ -2878,6 +3097,21 @@ function App() {
                   Sign in again
                 </Button>
               </div>
+            </div>
+          )}
+          {isStaff && !sbToken && pendingStaffCount > 0 && isSupabaseConfigured() && (
+            <div className="cloud-error" role="status">
+              <strong>{pendingStaffCount} staff {pendingStaffCount === 1 ? 'bill' : 'bills'} waiting to sync to Owner database</strong>
+              <p>Saved safely on this device. Tap Sync now (and make sure <code>supabase/staff_pos_rpc.sql</code> is run once in Supabase SQL Editor).</p>
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  const synced = await syncStaffCloud();
+                  notify(synced && loadPendingStaffOps().length === 0 ? 'Staff bills synced to cloud' : 'Sync pending — check internet or run supabase/staff_pos_rpc.sql');
+                }}
+              >
+                Sync Staff Bills Now
+              </Button>
             </div>
           )}
           {isStaff && currentStaff && !activeShift ? (
@@ -6552,6 +6786,36 @@ function App() {
                     movements: [...retMovements, ...s.movements],
                   };
                   });
+                  if (isSupabaseConfigured() && !sbToken && isStaff && currentStaff?.id) {
+                    const retOpId = `ret-${sale.id}-${Date.now()}`;
+                    const stockDeltas = Array.from(stockDeltaById.entries()).map(([productId, delta]) => ({ productId, delta }));
+                    enqueuePendingStaffOp({
+                      kind: 'return',
+                      id: retOpId,
+                      ownerId: activeOwnerId,
+                      staffId: currentStaff.id,
+                      invoiceId: sale.id,
+                      returned: returnedPatch,
+                      returns: returnEntries,
+                      stockDeltas,
+                      movements: retMovements,
+                    });
+                    setPendingStaffCount(loadPendingStaffOps().length);
+                    void recordStaffReturnPublic(
+                      activeOwnerId,
+                      currentStaff.id,
+                      sale.id,
+                      returnedPatch,
+                      returnEntries,
+                      stockDeltas,
+                      retMovements,
+                    ).then((ok) => {
+                      if (ok) {
+                        removePendingStaffOps(new Set([retOpId]));
+                        setPendingStaffCount(loadPendingStaffOps().length);
+                      }
+                    });
+                  }
                   const totalReturnedQty = returnEntries.reduce(
                     (sum, e) => sum + e.qty,
                     0,

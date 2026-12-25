@@ -156,3 +156,58 @@ export function clearCloudDirtyOwner(): void {
     localStorage.removeItem(CLOUD_DIRTY_OWNER_KEY);
   } catch {}
 }
+
+export type PendingStaffOp =
+  | {
+      kind: 'sale';
+      id: string;
+      ownerId: string;
+      sale: any;
+      customer?: any;
+    }
+  | {
+      kind: 'return';
+      id: string;
+      ownerId: string;
+      staffId: string;
+      invoiceId: string;
+      returned: Record<string, number>;
+      returns: any[];
+      stockDeltas: Array<{ productId: string; delta: number }>;
+      movements: any[];
+    };
+
+const PENDING_STAFF_OPS_KEY = 'urban-pos-pending-staff-ops-v1';
+
+export function loadPendingStaffOps(): PendingStaffOp[] {
+  try {
+    const raw = localStorage.getItem(PENDING_STAFF_OPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePendingStaffOp(op: PendingStaffOp): void {
+  try {
+    const existing = loadPendingStaffOps().filter(
+      (item) => !(item.kind === op.kind && item.id === op.id),
+    );
+    existing.push(op);
+    localStorage.setItem(PENDING_STAFF_OPS_KEY, JSON.stringify(existing));
+  } catch {}
+}
+
+export function removePendingStaffOps(ids: Set<string>): void {
+  if (!ids.size) return;
+  try {
+    const remaining = loadPendingStaffOps().filter((op) => !ids.has(op.id));
+    if (remaining.length) {
+      localStorage.setItem(PENDING_STAFF_OPS_KEY, JSON.stringify(remaining));
+    } else {
+      localStorage.removeItem(PENDING_STAFF_OPS_KEY);
+    }
+  } catch {}
+}

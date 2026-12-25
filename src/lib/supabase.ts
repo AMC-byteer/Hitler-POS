@@ -1335,3 +1335,181 @@ export async function deleteStaffFromSupabase(
   return deleteRecordFromSupabase('staff_members', ownerId, staffId, accessToken);
 }
 
+function mapCloudSalesRows(
+  saleRows: any[],
+  products: Product[],
+): { sales: Sale[]; repairedSaleItems: boolean } {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  let repairedSaleItems = false;
+  const sales: Sale[] = (saleRows ?? []).map((row) => {
+    const rawItems = Array.isArray(row.sale_items) ? row.sale_items : [];
+    const { items: cleanItems, repaired } = dedupeCloudSaleItems(
+      String(row.id),
+      Number(row.mrp_total ?? row.mrpTotal ?? row.subtotal ?? 0),
+      rawItems,
+    );
+    if (repaired) repairedSaleItems = true;
+    return {
+      id: String(row.id),
+      date: String(row.date),
+      customer: String(row.customer ?? 'Walk-in customer'),
+      mrpTotal: Number(row.mrp_total ?? row.mrpTotal ?? row.subtotal ?? 0),
+      subtotal: Number(row.subtotal ?? 0),
+      discount: Number(row.discount ?? 0),
+      afterDiscount: Number(row.after_discount ?? row.afterDiscount ?? 0),
+      tax: Number(row.tax ?? 0),
+      total: Number(row.total ?? 0),
+      payment: String(row.payment ?? 'UPI'),
+      cashier: String(row.cashier ?? ''),
+      staffId: row.staff_id ?? row.staffId ?? undefined,
+      returned: (row.returned as Record<string, number>) ?? {},
+      items: cleanItems.map(
+        (it: Record<string, any>): Line => {
+          const matched = it.product_id ? byId.get(String(it.product_id)) : undefined;
+          const unitPrice = Number(it.unit_price ?? it.unit_mrp ?? 0);
+          const unitMrp = Number(it.unit_mrp ?? unitPrice);
+          const unitCost = Number(it.unit_cost ?? 0);
+          return {
+            ...(it.id ? { id: String(it.id) } : {}),
+            qty: Number(it.qty ?? 1),
+            discount: Number(it.discount ?? 0),
+            product: matched
+              ? {
+                  ...matched,
+                  cost: matched.cost > 0 ? matched.cost : unitCost,
+                }
+              : {
+                  id: String(it.product_id ?? it.sku ?? it.id),
+                  name: String(it.product_name ?? 'Item'),
+                  category: 'General',
+                  brand: '',
+                  size: String(it.size ?? ''),
+                  color: String(it.color ?? ''),
+                  price: unitPrice,
+                  mrp: unitMrp,
+                  cost: unitCost,
+                  gst: Number(it.gst ?? 0),
+                  stock: 0,
+                  min: 0,
+                  sku: String(it.sku ?? ''),
+                  image: DEFAULT_PRODUCT_IMAGE,
+                  supplier: '',
+                  hsn: '',
+                },
+          };
+        },
+      ),
+    };
+  });
+  return { sales, repairedSaleItems };
+}
+
+export async function loadStoreForStaffPublic(
+  ownerId = '',
+): Promise<(Partial<State> & { ownerId: string }) | null> {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const res = await supabaseRequest<Record<string, any>>(
+      '/rest/v1/rpc/load_store_for_staff',
+      {
+        method: 'POST',
+        body: JSON.stringify({ p_owner_id: ownerId || '' }),
+      },
+    );
+    if (!res?.ok || !res.owner_id) return null;
+    const products: Product[] = Array.isArray(res.products)
+      ? res.products.map(supabaseMappers.productFromRow)
+      : [];
+    const { sales } = mapCloudSalesRows(
+      Array.isArray(res.sales) ? res.sales : [],
+      products,
+    );
+    const sRow = res.settings as Record<string, any> | undefined;
+    return {
+      ownerId: String(res.owner_id),
+      products,
+      categories: dedupeCategories(products.map((p) => p.category)),
+      customers: Array.isArray(res.customers)
+        ? res.customers.map(supabaseMappers.customerFromRow)
+        : [],
+      staff: Array.isArray(res.staff)
+        ? res.staff.map(supabaseMappers.staffFromRow)
+        : [],
+      attendance: Array.isArray(res.attendance)
+        ? res.attendance.map(supabaseMappers.attendanceFromRow)
+        : [],
+      sales,
+      returns: Array.isArray(res.returns) ? res.returns : [],
+      sequence: Number(res.sequence ?? sRow?.next_sequence ?? 1001),
+      ...(sRow ? { settings: supabaseMappers.settingsFromRow(sRow) } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function recordStaffSalePublic(
+  ownerId: string,
+  sale: Sale,
+  customer?: { id?: string; name: string; phone?: string; email?: string; address?: string },
+): Promise<{ ok: boolean; ownerId?: string; saleId?: string; nextSequence?: number }> {
+  if (!isSupabaseConfigured() || !sale?.staffId) {
+    return { ok: false };
+  }
+  try {
+    const res = await supabaseRequest<{
+      ok?: boolean;
+      owner_id?: string;
+      sale_id?: string;
+      next_sequence?: number;
+    }>('/rest/v1/rpc/record_staff_sale_from_device', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_owner_id: ownerId || '',
+        p_sale: sale,
+        p_customer: customer ?? null,
+      }),
+    });
+    return {
+      ok: Boolean(res?.ok),
+      ownerId: res?.owner_id,
+      saleId: res?.sale_id,
+      nextSequence: res?.next_sequence,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function recordStaffReturnPublic(
+  ownerId: string,
+  staffId: string,
+  invoiceId: string,
+  returned: Record<string, number>,
+  returns: any[],
+  stockDeltas: Array<{ productId: string; delta: number }>,
+  movements: any[],
+): Promise<boolean> {
+  if (!isSupabaseConfigured() || !staffId || !invoiceId) return false;
+  try {
+    const res = await supabaseRequest<{ ok?: boolean }>(
+      '/rest/v1/rpc/record_staff_return_from_device',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_owner_id: ownerId || '',
+          p_staff_id: staffId,
+          p_invoice_id: invoiceId,
+          p_returned: returned,
+          p_returns: returns,
+          p_stock_deltas: stockDeltas,
+          p_movements: movements,
+        }),
+      },
+    );
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+

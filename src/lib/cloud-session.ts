@@ -156,6 +156,9 @@ export function reconcileRemoteStore(
     held: tableFailed(loadWarnings, 'held_bills')
       ? prev.held
       : (remote.held ?? []),
+    staffCollections: tableFailed(loadWarnings, 'held_bills')
+      ? (prev.staffCollections ?? [])
+      : (remote.staffCollections ?? []),
     settings: nextSettings,
     sequence: nextAvailableSequence(
       nextSettings.prefix,
@@ -188,6 +191,7 @@ export function mergePendingLocalRecords(prev: State, pulled: State): State {
     purchases: mergeById(prev.purchases, pulled.purchases),
     movements: mergeById(prev.movements, pulled.movements),
     held: mergeById(prev.held, pulled.held),
+    staffCollections: mergeById(prev.staffCollections ?? [], pulled.staffCollections ?? []),
     sequence: nextAvailableSequence(
       pulled.settings.prefix,
       Math.max(prev.sequence || 1001, pulled.sequence || 1001),

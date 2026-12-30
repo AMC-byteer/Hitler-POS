@@ -557,6 +557,7 @@ export async function syncSnapshotToSupabase(
     purchases: any[];
     movements: any[];
     held: any[];
+    staffCollections?: any[];
     settings: Settings;
     sequence: number;
   },
@@ -635,12 +636,20 @@ export async function syncSnapshotToSupabase(
     ),
     upsert(
       'held_bills',
-      state.held.map((h) => ({
-        id: h.id,
-        owner_id: ownerId,
-        customer: h.customer,
-        items: h.items,
-      })),
+      [
+        ...state.held.map((h) => ({
+          id: h.id,
+          owner_id: ownerId,
+          customer: h.customer,
+          items: h.items,
+        })),
+        {
+          id: `meta-staff-collections-${ownerId}`,
+          owner_id: ownerId,
+          customer: '__staff_collections__',
+          items: state.staffCollections ?? [],
+        },
+      ],
     ),
   ]);
 
@@ -1006,11 +1015,19 @@ export async function loadStoreFromSupabase(
       reason: String(m.reason ?? ''),
       date: String(m.date ?? ''),
     })),
-    held: (heldRows ?? []).map((h) => ({
-      id: String(h.id),
-      customer: String(h.customer ?? 'Walk-in customer'),
-      items: Array.isArray(h.items) ? h.items : [],
-    })),
+    held: (heldRows ?? [])
+      .filter((h) => !String(h.id).startsWith('meta-staff-collections-'))
+      .map((h) => ({
+        id: String(h.id),
+        customer: String(h.customer ?? 'Walk-in customer'),
+        items: Array.isArray(h.items) ? h.items : [],
+      })),
+    staffCollections: (() => {
+      const meta = (heldRows ?? []).find((h) =>
+        String(h.id).startsWith('meta-staff-collections-'),
+      );
+      return Array.isArray(meta?.items) ? meta.items : [];
+    })(),
     ...(sRow
       ? {
           settings: supabaseMappers.settingsFromRow(sRow),

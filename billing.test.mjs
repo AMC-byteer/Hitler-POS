@@ -15,6 +15,9 @@ import {
   closeExpiredAttendance,
   activeAttendanceForStaff,
   workedMinutes,
+  summarizeSalesCollection,
+  revertStaffCollectionsForSales,
+  findPriorUncollectedStaffDays,
   FACE_ID_EXPIRY_MS,
 } from './src/data.ts';
 
@@ -339,4 +342,52 @@ test('returned items are deducted from saleAmounts, profit, and item-wise sales 
   assert.equal(partialReport.totals.soldQty, 2);
   assert.equal(partialReport.totals.purchasePrice, 1600);
   assert.equal(partialReport.totals.profitAmount, 2067);
+});
+
+test('summarizeSalesCollection computes UPI, Cash, Split breakdown and pending Staff > Owner settlement', () => {
+  const prod = { ...p, id: 'shirt-1', mrp: 700, price: 700, cost: 300, stock: 10 };
+  const staff = [{ id: 'st-1', name: 'Thejus', code: 'STF-1', phone: '9999999999', active: true, faceEnrolled: true }];
+  const owners = [{ id: 'own-1', name: 'OWNER SHOP', storeName: 'Hitler', email: 'o@x.com', phone: '8888888888', password: '' }];
+  const s1 = { id: 'INV-1055', date: '2026-12-27T13:33:00Z', customer: '9544469453', items: [{ product: prod, qty: 1, discount: 100 }], mrpTotal: 700, subtotal: 700, discount: 100, afterDiscount: 600, tax: 0, total: 600, payment: 'Cash', cashier: 'Thejus', staffId: 'st-1' };
+  const s2 = { id: 'INV-1054', date: '2026-12-27T13:08:00Z', customer: '6382915934', items: [{ product: prod, qty: 1, discount: 0 }], mrpTotal: 700, subtotal: 700, discount: 0, afterDiscount: 700, tax: 0, total: 700, payment: 'UPI', cashier: 'Thejus', staffId: 'st-1' };
+  const s3 = { id: 'INV-1053', date: '2026-12-27T12:00:00Z', customer: 'Walk-in', items: [{ product: prod, qty: 1, discount: 200 }], mrpTotal: 700, subtotal: 700, discount: 200, afterDiscount: 500, tax: 0, total: 500, payment: 'Split (cash ₹200)', cashier: 'Thejus' };
+  const s4 = { id: 'INV-1052', date: '2026-12-27T11:00:00Z', customer: 'Walk-in', items: [{ product: prod, qty: 1, discount: 0 }], mrpTotal: 700, subtotal: 700, discount: 0, afterDiscount: 700, tax: 0, total: 700, payment: 'Cash', cashier: 'OWNER SHOP' };
+
+  const initial = summarizeSalesCollection([s1, s2, s3, s4], [prod], [], staff, owners);
+  assert.equal(initial.cashAmount, 1500);
+  assert.equal(initial.upiAmount, 1000);
+  assert.equal(initial.totalAmount, 2500);
+  assert.equal(initial.staffPendingCash, 800);
+  assert.equal(initial.staffPendingUpi, 1000);
+  assert.equal(initial.staffPendingTotal, 1800);
+  assert.equal(initial.staffPendingCount, 3);
+  assert.equal(initial.staffCollectedTotal, 0);
+
+  const afterCashCollected = summarizeSalesCollection(
+    [s1, s2, s3, s4],
+    [prod],
+    [{ id: 'col-1', collectedAt: '2026-12-27T15:00:00Z', collectedBy: 'OWNER SHOP', paymentMode: 'Cash', amount: 600, saleIds: ['INV-1055'] }],
+    staff,
+    owners,
+  );
+  assert.equal(afterCashCollected.staffCollectedTotal, 600);
+  assert.equal(afterCashCollected.staffPendingTotal, 1200);
+  assert.equal(afterCashCollected.collectedSaleIds.has('INV-1055'), true);
+
+  const batchCols = [
+    { id: 'col-2', collectedAt: '2026-12-27T15:00:00Z', collectedBy: 'OWNER SHOP', paymentMode: 'All', amount: 1300, saleIds: ['INV-1055', 'INV-1054'] },
+  ];
+  const revertedPartial = revertStaffCollectionsForSales(batchCols, ['INV-1055'], (id) => (id === 'INV-1054' ? 700 : 600));
+  assert.equal(revertedPartial.length, 1);
+  assert.deepEqual(revertedPartial[0].saleIds, ['INV-1054']);
+  assert.equal(revertedPartial[0].amount, 700);
+  const revertedAll = revertStaffCollectionsForSales(revertedPartial, ['INV-1054']);
+  assert.equal(revertedAll.length, 0);
+
+  const dec24Sale = { id: 'INV-1020', date: '2026-12-24T11:30:00', customer: '9544469453', items: [{ product: prod, qty: 1, discount: 100 }], mrpTotal: 700, subtotal: 700, discount: 100, afterDiscount: 600, tax: 0, total: 600, payment: 'Cash', cashier: 'Thejus', staffId: 'st-1' };
+  const dec29Sale = { id: 'INV-1060', date: '2026-12-29T10:30:00', customer: '9544469453', items: [{ product: prod, qty: 1, discount: 0 }], mrpTotal: 700, subtotal: 700, discount: 0, afterDiscount: 700, tax: 0, total: 700, payment: 'UPI', cashier: 'Thejus', staffId: 'st-1' };
+  const forgotten = findPriorUncollectedStaffDays([dec24Sale, dec29Sale], [prod], [], staff, owners, '2026-12-29');
+  assert.equal(forgotten.length, 1);
+  assert.equal(forgotten[0].label, '24/12/2026');
+  assert.equal(forgotten[0].totalAmount, 600);
 });

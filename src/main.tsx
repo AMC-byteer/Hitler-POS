@@ -99,10 +99,16 @@ import {
   verifyStaffFaceId,
   formatRemaining,
   sizeRank,
+  summarizeSalesCollection,
+  revertStaffCollectionsForSales,
+  findPriorUncollectedStaffDays,
+  toLocalCalendarDateKey,
   type Product,
   type ProductGroup,
   type Line,
   type Sale,
+  type StaffCollection,
+  type UncollectedStaffDay,
   type State,
   type Role,
   type OwnerAccount,
@@ -410,6 +416,10 @@ function App() {
   const [expSearch, setExpSearch] = useState('');
   const [payFilter, setPayFilter] = useState('All payments');
   const [showReturnedSales, setShowReturnedSales] = useState(false);
+  const [collectMode, setCollectMode] = useState<'All' | 'Cash' | 'UPI'>('All');
+  const [collectNote, setCollectNote] = useState('');
+  const [collectDayTarget, setCollectDayTarget] = useState<UncollectedStaffDay | null>(null);
+  const priorCollectPromptedRef = useRef(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [qrQuantities, setQrQuantities] = useState<Record<string, number>>({});
   const [purchaseLabelBatch, setPurchaseLabelBatch] = useState<Record<string, number> | null>(null);
@@ -1715,9 +1725,48 @@ function App() {
     return d.getFullYear() === today.getFullYear();
   }
 
+  const priorUncollectedDays = findPriorUncollectedStaffDays(
+    db.sales,
+    db.products,
+    db.staffCollections ?? [],
+    db.staff,
+    db.owners,
+    localDateKey(),
+  );
+
+  // Remind Owner once per session if an earlier day's Staff payment was forgotten
+  useEffect(() => {
+    if (!logged || role !== 'Owner' || priorCollectPromptedRef.current) return;
+    if (isSupabaseConfigured() && cloudStatus !== 'ready') return;
+    if (priorUncollectedDays.length > 0 && !modal) {
+      priorCollectPromptedRef.current = true;
+      setModal('prior-uncollected');
+    } else if (priorUncollectedDays.length === 0) {
+      priorCollectPromptedRef.current = true;
+    }
+  }, [logged, role, cloudStatus, priorUncollectedDays.length]);
+
   const sales = db.sales.filter((s) => dateMatches(s.date)),
     activeSales = sales.filter(
       (s) => effectiveSaleLines(s).returnStatus !== 'full',
+    ),
+    salesHistoryFiltered = sales.filter(
+      (s) =>
+        (showReturnedSales ||
+          effectiveSaleLines(s).returnStatus !== 'full') &&
+        (s.id + ' ' + s.customer + ' ' + s.payment)
+          .toLowerCase()
+          .includes(search.toLowerCase()) &&
+        (payFilter === 'All payments' ||
+          s.payment === payFilter ||
+          (payFilter === 'Split' && s.payment.startsWith('Split'))),
+    ),
+    salesPaymentSummary = summarizeSalesCollection(
+      salesHistoryFiltered,
+      db.products,
+      db.staffCollections ?? [],
+      db.staff,
+      db.owners,
     ),
     filteredReturns = db.returns.filter((r) => dateMatches(r.date)),
     revenue = sales.reduce(
@@ -2090,8 +2139,8 @@ function App() {
                       setModal('invoice');
                     }}
                   >
-                    <td className="muted">
-                      <b>{idx + 1}</b>
+                    <td>
+                      <span className="sale-row-count">{idx + 1}</span>
                     </td>
                     <td>
                       <span className="table-icon">
@@ -2211,12 +2260,19 @@ function App() {
                 <div className="mobile-record-top">
                   <div className="mobile-record-title">
                     <b>
-                      #{idx + 1} · {s.id}
+                      <span className="sale-row-count">#{idx + 1}</span> · {s.id}
                     </b>
                     <span>{s.customer}</span>
                   </div>
                   <div className="mobile-record-badges">
                     <span className="payment-tag">{s.payment}</span>
+                    {!isStaff && salesPaymentSummary.staffSaleIds.has(s.id) && a.afterDiscount > 0 && (
+                      <span
+                        className={`badge ${salesPaymentSummary.collectedSaleIds.has(s.id) ? '' : 'amber'}`}
+                      >
+                        {salesPaymentSummary.collectedSaleIds.has(s.id) ? 'Collected' : 'With Staff'}
+                      </span>
+                    )}
                     <span
                       className={`badge ${eff.returnStatus !== 'none' || s.payment === 'Credit' ? 'amber' : ''}`}
                     >
@@ -4080,18 +4136,22 @@ function App() {
                 const returnedCount = sales.filter(
                   (s) => effectiveSaleLines(s).returnStatus === 'full',
                 ).length;
-                const filteredSales = sales.filter(
-                  (s) =>
-                    (showReturnedSales ||
-                      effectiveSaleLines(s).returnStatus !== 'full') &&
-                    (s.id + ' ' + s.customer + ' ' + s.payment)
-                      .toLowerCase()
-                      .includes(search.toLowerCase()) &&
-                    (payFilter === 'All payments' ||
-                      s.payment === payFilter ||
-                      (payFilter === 'Split' && s.payment.startsWith('Split'))),
-                );
+                const filteredSales = salesHistoryFiltered;
+                const lastCollection = (db.staffCollections ?? [])[0];
+                const defaultCollectMode: 'All' | 'Cash' | 'UPI' =
+                  payFilter === 'Cash'
+                    ? 'Cash'
+                    : payFilter === 'UPI'
+                      ? 'UPI'
+                      : 'All';
+                const quickCollectAmount =
+                  defaultCollectMode === 'Cash'
+                    ? salesPaymentSummary.staffPendingCash
+                    : defaultCollectMode === 'UPI'
+                      ? salesPaymentSummary.staffPendingUpi
+                      : salesPaymentSummary.staffPendingTotal;
                 return (
+                <>
                 <section className="card">
                   <div className="toolbar">
                     <div className="search-box">
@@ -4161,6 +4221,185 @@ function App() {
                   </div>
                   {saleTable(filteredSales)}
                 </section>
+                <section className="card payment-collection-card" aria-label="UPI and Cash payment collection summary">
+                  <div className="payment-collection-head">
+                    <div>
+                      <h3>UPI &amp; Cash Summary</h3>
+                      <p className="muted">
+                        Filtered ({period} · {payFilter}
+                        {search.trim() ? ` · "${search.trim()}"` : ''}) · {filteredSales.length}{' '}
+                        {filteredSales.length === 1 ? 'invoice' : 'invoices'}
+                      </p>
+                    </div>
+                    <strong className="green payment-collection-total">
+                      {money(salesPaymentSummary.totalAmount)}
+                    </strong>
+                  </div>
+
+                  <div className="payment-mode-grid">
+                    <button
+                      type="button"
+                      className={`payment-mode-tile ${payFilter === 'UPI' ? 'active' : ''}`}
+                      onClick={() =>
+                        setPayFilter(payFilter === 'UPI' ? 'All payments' : 'UPI')
+                      }
+                    >
+                      <div className="payment-mode-top">
+                        <span>UPI</span>
+                        <small>{salesPaymentSummary.upiCount} bills</small>
+                      </div>
+                      <strong className="green">
+                        {money(salesPaymentSummary.upiAmount)}
+                      </strong>
+                      {!isStaff && salesPaymentSummary.staffPendingUpi > 0 && (
+                        <small className="amber">
+                          Staff pending: {money(salesPaymentSummary.staffPendingUpi)}
+                        </small>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`payment-mode-tile ${payFilter === 'Cash' ? 'active' : ''}`}
+                      onClick={() =>
+                        setPayFilter(payFilter === 'Cash' ? 'All payments' : 'Cash')
+                      }
+                    >
+                      <div className="payment-mode-top">
+                        <span>Cash</span>
+                        <small>{salesPaymentSummary.cashCount} bills</small>
+                      </div>
+                      <strong className="green">
+                        {money(salesPaymentSummary.cashAmount)}
+                      </strong>
+                      {!isStaff && salesPaymentSummary.staffPendingCash > 0 && (
+                        <small className="amber">
+                          Staff pending: {money(salesPaymentSummary.staffPendingCash)}
+                        </small>
+                      )}
+                    </button>
+
+                    {salesPaymentSummary.otherAmount > 0 && (
+                      <div className="payment-mode-tile static">
+                        <div className="payment-mode-top">
+                          <span>Card / Other</span>
+                          <small>{salesPaymentSummary.otherCount} bills</small>
+                        </div>
+                        <strong>{money(salesPaymentSummary.otherAmount)}</strong>
+                      </div>
+                    )}
+                  </div>
+
+                  {!isStaff && (
+                    <div className="staff-handover-bar">
+                      <div className="staff-handover-meta">
+                        <div className="staff-handover-line">
+                          <span>Staff → Owner pending</span>
+                          <b className={salesPaymentSummary.staffPendingTotal > 0 ? 'amber' : 'green'}>
+                            {money(salesPaymentSummary.staffPendingTotal)}
+                          </b>
+                        </div>
+                        <small className="muted">
+                          {salesPaymentSummary.staffPendingCount} pending bills (Cash{' '}
+                          {money(salesPaymentSummary.staffPendingCash)} · UPI{' '}
+                          {money(salesPaymentSummary.staffPendingUpi)}) · Collected:{' '}
+                          {money(salesPaymentSummary.staffCollectedTotal)} ({salesPaymentSummary.staffCollectedCount})
+                        </small>
+                        {lastCollection && (
+                          <small className="muted">
+                            Last collected {money(lastCollection.amount)} ({lastCollection.paymentMode}) on{' '}
+                            {new Date(lastCollection.collectedAt).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </small>
+                        )}
+                      </div>
+                      <div className="staff-handover-actions">
+                        <Button
+                          className={
+                            salesPaymentSummary.staffPendingTotal <= 0
+                              ? 'all-collected-btn'
+                              : undefined
+                          }
+                          disabled={salesPaymentSummary.staffPendingTotal <= 0}
+                          onClick={() => {
+                            const pendingDatesInView = salesHistoryFiltered
+                              .filter((s) => salesPaymentSummary.pendingAllSaleIds.includes(s.id))
+                              .map((s) => toLocalCalendarDateKey(s.date))
+                              .filter(Boolean)
+                              .sort();
+                            const cutoffForView =
+                              period === 'Today'
+                                ? localDateKey()
+                                : period === 'Custom' && startDate
+                                  ? startDate
+                                  : pendingDatesInView[0] || localDateKey();
+                            const earlierUncollected = findPriorUncollectedStaffDays(
+                              db.sales,
+                              db.products,
+                              db.staffCollections ?? [],
+                              db.staff,
+                              db.owners,
+                              cutoffForView,
+                            );
+                            setCollectMode(defaultCollectMode);
+                            setCollectNote('');
+                            if (earlierUncollected.length > 0) {
+                              setCollectDayTarget(earlierUncollected[0]);
+                              setModal('prior-uncollected');
+                            } else {
+                              setCollectDayTarget(null);
+                              setModal('collect-payment');
+                            }
+                          }}
+                        >
+                          <Wallet size={16} />{' '}
+                          {salesPaymentSummary.staffPendingTotal > 0
+                            ? `Get payment · ${money(quickCollectAmount > 0 ? quickCollectAmount : salesPaymentSummary.staffPendingTotal)}`
+                            : 'All collected ✓'}
+                        </Button>
+                        {salesPaymentSummary.staffCollectedCount > 0 && (
+                          <Button
+                            variant="outline"
+                            className="danger-outline"
+                            onClick={() =>
+                              setConfirmDialog({
+                                title: 'Cancel collected payment?',
+                                message: `Undo Owner collection of ${money(salesPaymentSummary.staffCollectedTotal)} across ${salesPaymentSummary.staffCollectedCount} ${salesPaymentSummary.staffCollectedCount === 1 ? 'bill' : 'bills'}?`,
+                                detail: 'These bills will move back to Staff → Owner pending so you can collect them again later.',
+                                tone: 'warn',
+                                confirmLabel: `Get cancel · ${money(salesPaymentSummary.staffCollectedTotal)}`,
+                                onConfirm: () => {
+                                  const revertSet = salesPaymentSummary.collectedInViewSaleIds;
+                                  const revertedTotal = salesPaymentSummary.staffCollectedTotal;
+                                  const revertedCount = salesPaymentSummary.staffCollectedCount;
+                                  mutate((s) => ({
+                                    ...s,
+                                    staffCollections: revertStaffCollectionsForSales(
+                                      s.staffCollections ?? [],
+                                      revertSet,
+                                      (id) => {
+                                        const match = s.sales.find((x) => x.id === id);
+                                        return match ? saleAmounts(match, s.products).afterDiscount : 0;
+                                      },
+                                    ),
+                                  }));
+                                  notify(`Cancelled collection of ${money(revertedTotal)} (${revertedCount} bills restored to pending)`);
+                                },
+                              })
+                            }
+                          >
+                            <RotateCcw size={15} /> Get cancel · {money(salesPaymentSummary.staffCollectedTotal)}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+                </>
                 );
               })()}
 
@@ -6022,6 +6261,221 @@ function App() {
           </div>
         </Modal>
       )}
+
+      {modal === 'prior-uncollected' && (() => {
+        const activeEarlierDays = priorUncollectedDays;
+        const firstDay = collectDayTarget
+          ? (activeEarlierDays.find((d) => d.dateKey === collectDayTarget.dateKey) ?? activeEarlierDays[0])
+          : activeEarlierDays[0];
+        if (!firstDay) return null;
+        return (
+          <Modal
+            title={`Pending Payment from ${firstDay.label}`}
+            onClose={() => {
+              setCollectDayTarget(null);
+              setModal('');
+            }}
+          >
+            <div className="collect-modal-body">
+              <div className="prior-uncollected-alert" role="alert">
+                <AlertTriangle size={20} />
+                <div>
+                  <b>Please collect {firstDay.label} amount first</b>
+                  <p>
+                    Today is {localDateKey().split('-').reverse().join('/')}, and{' '}
+                    <b>{firstDay.label}</b> still has uncollected Staff payment of{' '}
+                    <b>{money(firstDay.totalAmount)}</b> ({firstDay.billCount}{' '}
+                    {firstDay.billCount === 1 ? 'bill' : 'bills'}).
+                  </p>
+                </div>
+              </div>
+
+              <div className="prior-day-list">
+                {activeEarlierDays.map((d) => (
+                  <div key={d.dateKey} className="prior-day-row">
+                    <div>
+                      <b>{d.label}</b>
+                      <small className="muted">
+                        {d.billCount} {d.billCount === 1 ? 'bill' : 'bills'} · Cash{' '}
+                        {money(d.cashAmount)} · UPI {money(d.upiAmount)}
+                      </small>
+                    </div>
+                    <div className="prior-day-right">
+                      <strong className="green">{money(d.totalAmount)}</strong>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setCollectDayTarget(d);
+                          setCollectMode('All');
+                          setCollectNote('');
+                          setModal('collect-payment');
+                        }}
+                      >
+                        Get payment
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="confirm-actions">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setPeriod('Custom');
+                    setStartDate(firstDay.dateKey);
+                    setEndDate(firstDay.dateKey);
+                    setPayFilter('All payments');
+                    setPage('Sales History');
+                    setCollectDayTarget(null);
+                    setModal('');
+                  }}
+                >
+                  View {firstDay.label} bills
+                </Button>
+                <Button
+                  onClick={() => {
+                    setCollectDayTarget(firstDay);
+                    setCollectMode('All');
+                    setCollectNote('');
+                    setModal('collect-payment');
+                  }}
+                >
+                  <Wallet size={16} /> Collect {firstDay.label} · {money(firstDay.totalAmount)}
+                </Button>
+              </div>
+              <button
+                type="button"
+                className="text-button auth-switch-link"
+                onClick={() => {
+                  setCollectDayTarget(null);
+                  setModal('collect-payment');
+                }}
+              >
+                Skip reminder &amp; collect {period} anyway →
+              </button>
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {modal === 'collect-payment' && (() => {
+        const scopedDay = collectDayTarget;
+        const targetIds = scopedDay
+          ? collectMode === 'Cash'
+            ? scopedDay.cashSaleIds
+            : collectMode === 'UPI'
+              ? scopedDay.upiSaleIds
+              : scopedDay.saleIds
+          : collectMode === 'Cash'
+            ? salesPaymentSummary.pendingCashSaleIds
+            : collectMode === 'UPI'
+              ? salesPaymentSummary.pendingUpiSaleIds
+              : salesPaymentSummary.pendingAllSaleIds;
+        const allPendingAmt = scopedDay
+          ? scopedDay.totalAmount
+          : salesPaymentSummary.staffPendingTotal;
+        const cashPendingAmt = scopedDay
+          ? scopedDay.cashAmount
+          : salesPaymentSummary.staffPendingCash;
+        const upiPendingAmt = scopedDay
+          ? scopedDay.upiAmount
+          : salesPaymentSummary.staffPendingUpi;
+        const collectAmt =
+          collectMode === 'Cash'
+            ? cashPendingAmt
+            : collectMode === 'UPI'
+              ? upiPendingAmt
+              : allPendingAmt;
+        const targetLabel = scopedDay ? scopedDay.label : `${period} · ${payFilter}`;
+        return (
+          <Modal
+            title={
+              scopedDay
+                ? `Collect ${scopedDay.label} (Staff → Owner)`
+                : 'Collect payment (Staff → Owner)'
+            }
+            onClose={() => {
+              setCollectDayTarget(null);
+              setModal('');
+            }}
+          >
+            <div className="collect-modal-body">
+              <p className="muted">
+                Record Cash and UPI sales amounts handed over from Staff to Owner for ({targetLabel}).
+              </p>
+              <div className="collect-mode-tabs" role="tablist" aria-label="Collection mode">
+                {(
+                  [
+                    ['All', `All pending · ${money(allPendingAmt)}`, allPendingAmt],
+                    ['Cash', `Cash · ${money(cashPendingAmt)}`, cashPendingAmt],
+                    ['UPI', `UPI · ${money(upiPendingAmt)}`, upiPendingAmt],
+                  ] as const
+                ).map(([mode, label, amt]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={amt <= 0}
+                    className={collectMode === mode ? 'active' : ''}
+                    onClick={() => setCollectMode(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="collect-amount-box">
+                <span>Amount collecting from Staff</span>
+                <strong className="green">{money(collectAmt)}</strong>
+                <small className="muted">
+                  Covers {targetIds.length} {targetIds.length === 1 ? 'invoice' : 'invoices'}
+                </small>
+              </div>
+              <label>
+                Collection note (optional)
+                <input
+                  value={collectNote}
+                  onChange={(e) => setCollectNote(e.target.value)}
+                  placeholder="e.g. Cash received & UPI verified"
+                />
+              </label>
+              <div className="confirm-actions">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setCollectDayTarget(null);
+                    setModal('');
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  disabled={collectAmt <= 0 || !targetIds.length}
+                  onClick={() => {
+                    const entry: StaffCollection = {
+                      id: `col-${Date.now()}`,
+                      collectedAt: new Date().toISOString(),
+                      collectedBy: currentOwner?.name || 'Store Owner',
+                      paymentMode: collectMode,
+                      amount: collectAmt,
+                      saleIds: targetIds,
+                      ...(collectNote.trim() ? { note: collectNote.trim() } : {}),
+                    };
+                    mutate((s) => ({
+                      ...s,
+                      staffCollections: [entry, ...(s.staffCollections ?? [])],
+                    }));
+                    setCollectDayTarget(null);
+                    setModal('');
+                    notify(`Collected ${money(collectAmt)} from Staff (${targetIds.length} bills)`);
+                  }}
+                >
+                  <CheckCircle2 size={16} /> Get payment · {money(collectAmt)}
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {modal === 'notifications' && (
         <Modal title="Store notifications" onClose={() => setModal('')}>

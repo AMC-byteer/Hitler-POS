@@ -89,6 +89,15 @@ export type Settings = {
   dailyStaffCode?: string;
   dailyStaffCodeDate?: string;
 };
+export type StaffCollection = {
+  id: string;
+  collectedAt: string;
+  collectedBy: string;
+  paymentMode: 'All' | 'Cash' | 'UPI' | 'Other';
+  amount: number;
+  saleIds: string[];
+  note?: string;
+};
 export type State = {
   products: Product[];
   customers: Customer[];
@@ -99,6 +108,7 @@ export type State = {
   purchases: any[];
   returns: any[];
   held: { id: string; items: Line[]; customer: string }[];
+  staffCollections?: StaffCollection[];
   owners: OwnerAccount[];
   staff: StaffMember[];
   attendance: AttendanceSession[];
@@ -126,6 +136,7 @@ export function seed(): State {
     purchases: [],
     returns: [],
     held: [],
+    staffCollections: [],
     owners: [],
     staff: [],
     attendance: [],
@@ -444,6 +455,271 @@ export function saleAmounts(sale: Sale, products?: Product[]) {
     tax,
     payable,
   };
+}
+
+export type SalesPaymentCollectionSummary = {
+  upiAmount: number;
+  upiCount: number;
+  cashAmount: number;
+  cashCount: number;
+  otherAmount: number;
+  otherCount: number;
+  totalAmount: number;
+  staffPendingCash: number;
+  staffPendingUpi: number;
+  staffPendingOther: number;
+  staffPendingTotal: number;
+  staffPendingCount: number;
+  staffCollectedTotal: number;
+  staffCollectedCount: number;
+  pendingAllSaleIds: string[];
+  pendingCashSaleIds: string[];
+  pendingUpiSaleIds: string[];
+  collectedSaleIds: Set<string>;
+  collectedInViewSaleIds: string[];
+  staffSaleIds: Set<string>;
+};
+
+export function splitSalePaymentBreakdown(
+  payment: string,
+  afterDiscount: number,
+): { upi: number; cash: number; other: number } {
+  const amt = Math.max(0, Number(afterDiscount) || 0);
+  const p = String(payment || '').trim();
+  if (p === 'UPI') return { upi: amt, cash: 0, other: 0 };
+  if (p === 'Cash') return { upi: 0, cash: amt, other: 0 };
+  if (p.startsWith('Split')) {
+    const m = p.match(/cash\s+[^\d]*([\d,]+(?:\.\d+)?)/i);
+    const cashPart = Math.min(
+      amt,
+      Math.max(0, Number((m?.[1] || '0').replace(/,/g, '')) || 0),
+    );
+    return { upi: Math.max(0, amt - cashPart), cash: cashPart, other: 0 };
+  }
+  return { upi: 0, cash: 0, other: amt };
+}
+
+export function summarizeSalesCollection(
+  sales: Sale[],
+  products: Product[],
+  staffCollections: StaffCollection[] = [],
+  staffMembers: StaffMember[] = [],
+  owners: OwnerAccount[] = [],
+): SalesPaymentCollectionSummary {
+  const collectedSaleIds = new Set<string>();
+  for (const col of staffCollections) {
+    for (const sid of col.saleIds ?? []) collectedSaleIds.add(sid);
+  }
+  const staffNames = new Set(
+    staffMembers.map((st) => st.name.trim().toLowerCase()).filter(Boolean),
+  );
+  const ownerNames = new Set(
+    owners.map((o) => o.name.trim().toLowerCase()).filter(Boolean),
+  );
+  ownerNames.add('store owner');
+  ownerNames.add('owner');
+
+  const staffSaleIds = new Set<string>();
+  const pendingAllSaleIds: string[] = [];
+  const pendingCashSaleIds: string[] = [];
+  const pendingUpiSaleIds: string[] = [];
+  const collectedInViewSaleIds: string[] = [];
+
+  let upiAmount = 0;
+  let upiCount = 0;
+  let cashAmount = 0;
+  let cashCount = 0;
+  let otherAmount = 0;
+  let otherCount = 0;
+  let staffPendingCash = 0;
+  let staffPendingUpi = 0;
+  let staffPendingOther = 0;
+  let staffPendingCount = 0;
+  let staffCollectedTotal = 0;
+  let staffCollectedCount = 0;
+
+  for (const s of sales) {
+    const a = saleAmounts(s, products);
+    const amt = Math.max(0, a.afterDiscount);
+    if (amt <= 0) continue;
+    const parts = splitSalePaymentBreakdown(s.payment, amt);
+    if (parts.upi > 0) {
+      upiAmount += parts.upi;
+      upiCount += 1;
+    }
+    if (parts.cash > 0) {
+      cashAmount += parts.cash;
+      cashCount += 1;
+    }
+    if (parts.other > 0) {
+      otherAmount += parts.other;
+      otherCount += 1;
+    }
+
+    const cashierKey = String(s.cashier || '').trim().toLowerCase();
+    const isStaffHandled =
+      Boolean(s.staffId) ||
+      (cashierKey !== '' && staffNames.has(cashierKey)) ||
+      (cashierKey !== '' && !ownerNames.has(cashierKey));
+
+    if (isStaffHandled) {
+      staffSaleIds.add(s.id);
+      if (collectedSaleIds.has(s.id)) {
+        staffCollectedTotal += amt;
+        staffCollectedCount += 1;
+        collectedInViewSaleIds.push(s.id);
+      } else {
+        staffPendingCash += parts.cash;
+        staffPendingUpi += parts.upi;
+        staffPendingOther += parts.other;
+        staffPendingCount += 1;
+        pendingAllSaleIds.push(s.id);
+        if (parts.cash > 0) pendingCashSaleIds.push(s.id);
+        if (parts.upi > 0 && parts.cash === 0) pendingUpiSaleIds.push(s.id);
+      }
+    }
+  }
+
+  return {
+    upiAmount,
+    upiCount,
+    cashAmount,
+    cashCount,
+    otherAmount,
+    otherCount,
+    totalAmount: upiAmount + cashAmount + otherAmount,
+    staffPendingCash,
+    staffPendingUpi,
+    staffPendingOther,
+    staffPendingTotal: staffPendingCash + staffPendingUpi + staffPendingOther,
+    staffPendingCount,
+    staffCollectedTotal,
+    staffCollectedCount,
+    pendingAllSaleIds,
+    pendingCashSaleIds,
+    pendingUpiSaleIds,
+    collectedSaleIds,
+    collectedInViewSaleIds,
+    staffSaleIds,
+  };
+}
+
+export function revertStaffCollectionsForSales(
+  staffCollections: StaffCollection[],
+  revertSaleIds: string[],
+  saleAmountLookup?: (saleId: string) => number,
+): StaffCollection[] {
+  const removeSet = new Set(revertSaleIds);
+  if (!removeSet.size) return staffCollections;
+  const next: StaffCollection[] = [];
+  for (const col of staffCollections) {
+    const remainingIds = (col.saleIds ?? []).filter((id) => !removeSet.has(id));
+    if (!remainingIds.length) continue;
+    const nextAmount = saleAmountLookup
+      ? remainingIds.reduce((sum, id) => sum + Math.max(0, saleAmountLookup(id) || 0), 0)
+      : col.amount;
+    next.push({
+      ...col,
+      saleIds: remainingIds,
+      amount: nextAmount,
+    });
+  }
+  return next;
+}
+
+export type UncollectedStaffDay = {
+  dateKey: string;
+  label: string;
+  cashAmount: number;
+  upiAmount: number;
+  otherAmount: number;
+  totalAmount: number;
+  saleIds: string[];
+  cashSaleIds: string[];
+  upiSaleIds: string[];
+  billCount: number;
+};
+
+export function toLocalCalendarDateKey(isoOrDate: string): string {
+  const d = new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatCalendarDateLabel(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-');
+  return y && m && d ? `${d}/${m}/${y}` : dateKey;
+}
+
+export function findPriorUncollectedStaffDays(
+  sales: Sale[],
+  products: Product[],
+  staffCollections: StaffCollection[] = [],
+  staffMembers: StaffMember[] = [],
+  owners: OwnerAccount[] = [],
+  cutoffDateKey: string,
+): UncollectedStaffDay[] {
+  if (!cutoffDateKey) return [];
+  const collectedSaleIds = new Set<string>();
+  for (const col of staffCollections) {
+    for (const sid of col.saleIds ?? []) collectedSaleIds.add(sid);
+  }
+  const staffNames = new Set(
+    staffMembers.map((st) => st.name.trim().toLowerCase()).filter(Boolean),
+  );
+  const ownerNames = new Set(
+    owners.map((o) => o.name.trim().toLowerCase()).filter(Boolean),
+  );
+  ownerNames.add('store owner');
+  ownerNames.add('owner');
+
+  const byDate = new Map<string, UncollectedStaffDay>();
+  for (const s of sales) {
+    const dk = toLocalCalendarDateKey(s.date);
+    if (!dk || dk >= cutoffDateKey) continue;
+    const amt = Math.max(0, saleAmounts(s, products).afterDiscount);
+    if (amt <= 0 || collectedSaleIds.has(s.id)) continue;
+
+    const cashierKey = String(s.cashier || '').trim().toLowerCase();
+    const isStaffHandled =
+      Boolean(s.staffId) ||
+      (cashierKey !== '' && staffNames.has(cashierKey)) ||
+      (cashierKey !== '' && !ownerNames.has(cashierKey));
+    if (!isStaffHandled) continue;
+
+    const parts = splitSalePaymentBreakdown(s.payment, amt);
+    let bucket = byDate.get(dk);
+    if (!bucket) {
+      bucket = {
+        dateKey: dk,
+        label: formatCalendarDateLabel(dk),
+        cashAmount: 0,
+        upiAmount: 0,
+        otherAmount: 0,
+        totalAmount: 0,
+        saleIds: [],
+        cashSaleIds: [],
+        upiSaleIds: [],
+        billCount: 0,
+      };
+      byDate.set(dk, bucket);
+    }
+    bucket.cashAmount += parts.cash;
+    bucket.upiAmount += parts.upi;
+    bucket.otherAmount += parts.other;
+    bucket.totalAmount += amt;
+    bucket.billCount += 1;
+    bucket.saleIds.push(s.id);
+    if (parts.cash > 0) bucket.cashSaleIds.push(s.id);
+    if (parts.upi > 0 && parts.cash === 0) bucket.upiSaleIds.push(s.id);
+  }
+
+  return Array.from(byDate.values()).sort((a, b) =>
+    a.dateKey.localeCompare(b.dateKey),
+  );
 }
 
 export type ItemSalesReportRow = {

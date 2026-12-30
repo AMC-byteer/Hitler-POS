@@ -515,6 +515,7 @@ export async function saveSaleToSupabase(
   validProductIds: Set<string>,
   validStaffIds: Set<string>,
   accessToken: string,
+  stockAfterSaleById?: Map<string, number>,
 ): Promise<boolean> {
   if (!isSupabaseConfigured() || !ownerId || !accessToken) return false;
   try {
@@ -536,6 +537,22 @@ export async function saveSaleToSupabase(
         headers: { Prefer: 'resolution=merge-duplicates' },
         body: JSON.stringify(itemRows),
       });
+    }
+    if (stockAfterSaleById?.size) {
+      await Promise.all(
+        Array.from(stockAfterSaleById.entries())
+          .filter(([productId]) => validProductIds.has(productId))
+          .map(([productId, nextStock]) =>
+            supabaseRequest(
+              `/rest/v1/products?owner_id=eq.${encodeURIComponent(ownerId)}&id=eq.${encodeURIComponent(productId)}`,
+              {
+                method: 'PATCH',
+                accessToken,
+                body: JSON.stringify({ stock: Math.max(0, Math.trunc(nextStock)) }),
+              },
+            ),
+          ),
+      );
     }
     return true;
   } catch {
@@ -562,6 +579,7 @@ export async function syncSnapshotToSupabase(
     sequence: number;
   },
   accessToken: string,
+  options?: { changedProductIds?: Set<string> },
 ): Promise<void> {
   await saveStoreSettingsToSupabase(
     ownerId,
@@ -580,11 +598,15 @@ export async function syncSnapshotToSupabase(
         })
       : Promise.resolve();
 
-  // Phase 1: independent parent entities
+  // Phase 1: independent parent entities (only upsert changed products when diffed so
+  // unrelated edits on one device never overwrite fresh stock changes from another device)
+  const productsToSync = options?.changedProductIds
+    ? state.products.filter((p) => options.changedProductIds!.has(p.id))
+    : state.products;
   await Promise.all([
     upsert(
       'products',
-      state.products.map((p) => supabaseMappers.productToRow(p, ownerId)),
+      productsToSync.map((p) => supabaseMappers.productToRow(p, ownerId)),
     ),
     upsert(
       'staff_members',

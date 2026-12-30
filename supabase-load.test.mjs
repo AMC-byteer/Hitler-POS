@@ -246,3 +246,40 @@ test('loadStoreForStaffPublic and recordStaffSalePublic sync staff mobile bills 
     assert.equal(loaded?.sequence,1027);
   }finally{globalThis.fetch=original;}
 });
+
+test('saveSaleToSupabase patches reduced product stock immediately and syncSnapshotToSupabase skips untouched products',async()=>{
+  const original=globalThis.fetch;
+  const requests=[];
+  globalThis.fetch=async(url,options)=>{
+    const u=new URL(url);
+    requests.push({
+      method:options.method||'GET',
+      path:u.pathname,
+      search:u.search,
+      body:options.body?JSON.parse(options.body):null,
+    });
+    return new Response('',{status:201});
+  };
+  try{
+    const prod={id:'live-1',name:'5-SLEEVE 3',category:'Shirts',brand:'',size:'XL',color:'',price:595,mrp:595,cost:350,gst:0,stock:5,min:5,sku:'5S-XL',image:'',supplier:'',hsn:''};
+    await saveSaleToSupabase('owner-1',{
+      id:'INV-1061',date:'2026-12-30T10:00:00Z',customer:'9544469453',
+      items:[{product:prod,qty:2,discount:0}],
+      mrpTotal:1190,subtotal:1190,discount:0,afterDiscount:1190,tax:0,total:1190,payment:'Cash',cashier:'OWNER SHOP',
+    },new Set(['live-1']),new Set(),'tok-1',new Map([['live-1',3]]));
+
+    const stockPatch=requests.find((r)=>r.method==='PATCH'&&r.path==='/rest/v1/products');
+    assert.ok(stockPatch);
+    assert.deepEqual(stockPatch.body,{stock:3});
+
+    requests.length=0;
+    await syncSnapshotToSupabase('owner-1',{
+      products:[{...prod,stock:3}],
+      staff:[],attendance:[],customers:[],suppliers:[],sales:[],expenses:[],returns:[],purchases:[],movements:[],held:[],
+      staffCollections:[],
+      settings:{name:'HITLER',address:'',phone:'',gstin:'',prefix:'INV',gst:0,inclusive:true,upi:'',accent:'#059669',theme:'light',policy:'',logo:'',printer:'80mm',currency:'INR'},
+      sequence:1062,
+    },'tok-1',{changedProductIds:new Set()});
+    assert.equal(requests.some((r)=>r.path==='/rest/v1/products'),false);
+  }finally{globalThis.fetch=original;}
+});

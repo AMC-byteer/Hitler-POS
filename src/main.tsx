@@ -494,6 +494,7 @@ function App() {
   const checkoutLock = useRef(false);
   const cloudSession = useRef(new CloudSession());
   const lastCloudSnapshot = useRef('');
+  const lastSyncedProductsRef = useRef<Map<string, string>>(new Map());
   const skipNextPullRef = useRef<'adopt' | 'pulling' | null>(null);
   const refreshInFlightRef = useRef<Promise<string> | null>(null);
   const lastTokenRefreshAtRef = useRef(Date.now());
@@ -571,21 +572,38 @@ function App() {
     }
   }
 
+  function snapshotProductsMap(products: Product[]): Map<string, string> {
+    return new Map(products.map((p) => [p.id, JSON.stringify(p)]));
+  }
+
+  function getChangedProductIds(products: Product[]): Set<string> | undefined {
+    const prev = lastSyncedProductsRef.current;
+    if (!prev.size && !lastCloudSnapshot.current) return undefined;
+    const changed = new Set<string>();
+    for (const p of products) {
+      if (prev.get(p.id) !== JSON.stringify(p)) changed.add(p.id);
+    }
+    return changed;
+  }
+
   async function pullFromSupabase(
     ownerId: string,
     token: string,
     allowAuthRefresh = true,
+    silent = false,
   ): Promise<boolean> {
     const request = cloudSession.current.begin(ownerId, token);
-    setCloudStatus('loading');
-    setCloudError('');
+    if (!silent) {
+      setCloudStatus('loading');
+      setCloudError('');
+    }
     try {
     const { loadWarnings, repairedSaleItems, ...remote } = await loadStoreFromSupabase(ownerId, token);
     if (!cloudSession.current.isCurrent(request)) return false;
     if (allowAuthRefresh && loadWarnings?.some(isAuthExpiredError)) {
       const freshToken = await refreshCloudToken('pulling');
       if (freshToken && cloudSession.current.isCurrent(request)) {
-        return pullFromSupabase(ownerId, freshToken, false);
+        return pullFromSupabase(ownerId, freshToken, false, silent);
       }
     }
     const nowMsPull = Date.now();
@@ -653,6 +671,7 @@ function App() {
             };
           }
         }
+        lastSyncedProductsRef.current = snapshotProductsMap(next.products);
         lastCloudSnapshot.current =
           repairedSaleItems || hasPendingLocalChanges ? '' : JSON.stringify(next);
         return next;
@@ -686,11 +705,11 @@ function App() {
       if (allowAuthRefresh && isAuthExpiredError(error)) {
         const freshToken = await refreshCloudToken('pulling');
         if (freshToken && cloudSession.current.isCurrent(request)) {
-          return pullFromSupabase(ownerId, freshToken, false);
+          return pullFromSupabase(ownerId, freshToken, false, silent);
         }
       }
       cloudSession.current.fail(request);
-      if (cloudSession.current.isCurrent(request)) {
+      if (cloudSession.current.isCurrent(request) && !silent) {
         setCloudStatus('error');
         setCloudError(cloudErrorMessage(error));
       }
@@ -736,8 +755,10 @@ function App() {
     const timer = setTimeout(() => {
       if (!cloudSession.current.canPush(activeOwnerId, sbToken)) return;
       const generation = cloudSession.current.generation;
-      syncSnapshotToSupabase(activeOwnerId, db, sbToken).then(() => {
+      const changedProductIds = getChangedProductIds(db.products);
+      syncSnapshotToSupabase(activeOwnerId, db, sbToken, { changedProductIds }).then(() => {
         if (cloudSession.current.isCurrent(generation)) {
+          lastSyncedProductsRef.current = snapshotProductsMap(db.products);
           lastCloudSnapshot.current = snapshot;
           clearCloudDirtyOwner();
           const flushedIds = new Set(
@@ -756,7 +777,9 @@ function App() {
           if (freshToken) {
             try {
               const latest = latestDbRef.current;
-              await syncSnapshotToSupabase(activeOwnerId, latest, freshToken);
+              const retryChangedIds = getChangedProductIds(latest.products);
+              await syncSnapshotToSupabase(activeOwnerId, latest, freshToken, { changedProductIds: retryChangedIds });
+              lastSyncedProductsRef.current = snapshotProductsMap(latest.products);
               lastCloudSnapshot.current = JSON.stringify(latest);
               clearCloudDirtyOwner();
               const flushedIds = new Set(
@@ -785,19 +808,33 @@ function App() {
     return () => clearTimeout(timer);
   }, [db, logged, sbToken, activeOwnerId, cloudStatus]);
 
-  // Keep Owner Supabase JWT fresh proactively so hourly expiry does not interrupt billing or sync.
+  // Keep Owner Supabase JWT fresh proactively AND silently pull fresh stock/Staff bills
+  // every 45s or on focus/online whenever Owner has no unsaved local edits waiting.
   useEffect(() => {
     if (!logged || isStaff || !sbToken || !activeOwnerId || !isSupabaseConfigured()) return;
     const refreshQuietly = () => {
       void refreshCloudToken('adopt');
     };
-    const interval = window.setInterval(refreshQuietly, 40 * 60 * 1000);
+    const silentPullIfClean = () => {
+      if (
+        cloudStatus === 'ready' &&
+        !modal &&
+        JSON.stringify(latestDbRef.current) === lastCloudSnapshot.current
+      ) {
+        void pullFromSupabase(activeOwnerId, sbToken, true, true).catch(() => {});
+      }
+    };
+    const tokenInterval = window.setInterval(refreshQuietly, 40 * 60 * 1000);
+    const pullInterval = window.setInterval(silentPullIfClean, 45 * 1000);
     const onFocusOrOnline = () => {
       if (document.visibilityState !== 'visible') return;
       if (cloudStatus === 'error') {
         void retryCloudSync();
-      } else if (Date.now() - lastTokenRefreshAtRef.current > 20 * 60 * 1000) {
-        refreshQuietly();
+      } else {
+        if (Date.now() - lastTokenRefreshAtRef.current > 20 * 60 * 1000) {
+          refreshQuietly();
+        }
+        silentPullIfClean();
       }
     };
     const onOnline = () => {
@@ -805,16 +842,18 @@ function App() {
         void retryCloudSync();
       } else {
         refreshQuietly();
+        silentPullIfClean();
       }
     };
     window.addEventListener('focus', onFocusOrOnline);
     window.addEventListener('online', onOnline);
     return () => {
-      window.clearInterval(interval);
+      window.clearInterval(tokenInterval);
+      window.clearInterval(pullInterval);
       window.removeEventListener('focus', onFocusOrOnline);
       window.removeEventListener('online', onOnline);
     };
-  }, [logged, isStaff, sbToken, activeOwnerId, cloudStatus]);
+  }, [logged, isStaff, sbToken, activeOwnerId, cloudStatus, modal]);
 
   // Auto-restore Owner cloud token from vault if logged into Owner workspace without an active JWT
   useEffect(() => {
@@ -1502,10 +1541,13 @@ function App() {
       (Number(split) <= 0 || Number(split) >= total.total)
     )
       return notify('Enter a valid cash portion');
+    const soldQtyById = new Map<string, number>();
+    for (const l of cart) {
+      soldQtyById.set(l.product.id, (soldQtyById.get(l.product.id) ?? 0) + l.qty);
+    }
     if (
-      cart.some(
-        (l) =>
-          l.qty > (db.products.find((p) => p.id === l.product.id)?.stock ?? 0),
+      Array.from(soldQtyById.entries()).some(
+        ([pid, qty]) => qty > (db.products.find((p) => p.id === pid)?.stock ?? 0),
       )
     )
       return notify('Stock changed. Review quantities.');
@@ -1549,12 +1591,18 @@ function App() {
       staffId: isStaff ? currentStaff?.id : undefined,
     };
     if (isSupabaseConfigured() && sbToken && activeOwnerId) {
+      const stockAfterSaleById = new Map<string, number>();
+      for (const [pid, soldQty] of soldQtyById.entries()) {
+        const prod = db.products.find((p) => p.id === pid);
+        if (prod) stockAfterSaleById.set(pid, Math.max(0, prod.stock - soldQty));
+      }
       void saveSaleToSupabase(
         activeOwnerId,
         sale,
         new Set(db.products.map((p) => p.id)),
         new Set(db.staff.map((st) => st.id)),
         sbToken,
+        stockAfterSaleById,
       );
     } else if (isSupabaseConfigured() && !sbToken && isStaff && sale.staffId) {
       const staffCustomer = { name: saleCustomerName, phone: cleanPhone };
@@ -1613,10 +1661,10 @@ function App() {
         sequence: Math.max(s.sequence + 1, resolvedSeq + 1),
         customers: nextCustomers,
         sales: [sale, ...s.sales],
-        products: s.products.map((p) => ({
-          ...p,
-          stock: p.stock - (cart.find((l) => l.product.id === p.id)?.qty || 0),
-        })),
+        products: s.products.map((p) => {
+          const soldQty = soldQtyById.get(p.id) || 0;
+          return soldQty ? { ...p, stock: Math.max(0, p.stock - soldQty) } : p;
+        }),
         movements: [
           ...cart.map((l) => ({
             id: crypto.randomUUID(),
@@ -7235,7 +7283,7 @@ function App() {
                     ],
                     products: s.products.map((p) => {
                       const delta = stockDeltaById.get(p.id);
-                      return delta ? { ...p, stock: p.stock + delta } : p;
+                      return delta ? { ...p, stock: Math.max(0, p.stock + delta) } : p;
                     }),
                     movements: [...retMovements, ...s.movements],
                   };

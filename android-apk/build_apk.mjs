@@ -220,7 +220,7 @@ if (!fs.existsSync(keystorePath)) {
   ]);
 }
 
-const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.20.apk');
+const apk = path.join(OUT, 'Hitler-Mens-Wear-POS-v1.0.21.apk');
 run(JAVA, [
   '-jar',
   path.join(TOOLS, 'lib', 'apksigner.jar'),
@@ -250,12 +250,12 @@ const sha256 = crypto.createHash('sha256').update(apkBytes).digest('hex');
 const metadata = {
   file: path.basename(apk),
   package: 'com.kyntrix.hitlerpos',
-  version: '1.0.20',
+  version: '1.0.21',
   minimum_android: '8.0 (API 26)',
   target_sdk: 35,
   website: 'https://hitler-pos.vercel.app/',
   client:
-    'Auto-recover and re-number unsynced recent Staff device sales onto Supabase on Staff sync or Owner sign-in without overwriting Owner bills',
+    'Add Sales History UPI/Cash summary card, Staff>Owner Get/Cancel payment with green All collected, green counts, and prior-day reminder',
   sha256,
   bytes: apkBytes.length,
 };
